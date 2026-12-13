@@ -12,7 +12,7 @@ export const usePWA = (): PWAState => {
     isInstalled: false,
     isStandalone: false,
     canInstall: false,
-    isOnline: navigator.onLine
+    isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true
   });
 
   useEffect(() => {

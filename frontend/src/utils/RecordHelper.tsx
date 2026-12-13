@@ -46,14 +46,17 @@ export function liveDataToRecords(
     cpu: data.cpu.usage ?? 0,
     gpu: 0,
     gpu_usage: data.gpu?.average_usage ?? 0,
-    gpu_memory: data.gpu ?
-      data.gpu.detailed_info?.reduce((acc, gpu) =>
-        acc + (gpu.memory_used / gpu.memory_total) * 100, 0) / data.gpu.count || 0
+    gpu_memory: data.gpu && data.gpu.count > 0 && data.gpu.detailed_info?.length
+      ? data.gpu.detailed_info.reduce(
+          (acc, gpu) =>
+            acc + (gpu.memory_total > 0 ? (gpu.memory_used / gpu.memory_total) * 100 : 0),
+          0
+        ) / data.gpu.count
       : 0,
     gpu_detailed: data.gpu?.detailed_info?.reduce((acc, gpu, index) => {
       acc[index] = {
         usage: gpu.utilization ?? null,
-        memory: (gpu.memory_used / gpu.memory_total) * 100,
+        memory: gpu.memory_total > 0 ? (gpu.memory_used / gpu.memory_total) * 100 : 0,
         temperature: gpu.temperature ?? null,
       };
       return acc;
@@ -109,6 +112,8 @@ function createNullTemplate(obj: any): any {
  * @param matchToleranceSec The tolerance in seconds for matching a data point to a time point. Defaults to `intervalSec`.
  * @returns A new array with missing time points filled with null values.
  */
+const MAX_TIME_POINTS = 10_000;
+
 export default function fillMissingTimePoints<
   T extends { time?: string; updated_at?: string }
 >(
@@ -117,13 +122,20 @@ export default function fillMissingTimePoints<
   totalSeconds: number | null = 180,
   matchToleranceSec?: number
 ): T[] {
-  if (!data.length) return [];
+  if (!data || !data.length) return [];
+  if (!Number.isFinite(intervalSec) || intervalSec <= 0) {
+    return data;
+  }
 
   const getTime = (item: T) =>
     new Date(item.time ?? item.updated_at ?? "").getTime();
 
-  // Performance: Pre-calculate timestamps to avoid redundant parsing during sort and search.
-  const timedData = data.map((item) => ({ item, timeMs: getTime(item) }));
+  // Performance: Pre-calculate timestamps and filter invalid dates to prevent NaN loops.
+  const timedData = data
+    .map((item) => ({ item, timeMs: getTime(item) }))
+    .filter((entry) => Number.isFinite(entry.timeMs));
+  if (!timedData.length) return [];
+
   timedData.sort((a, b) => a.timeMs - b.timeMs);
 
   const firstItem = timedData[0];
@@ -132,14 +144,24 @@ export default function fillMissingTimePoints<
   const interval = intervalSec * 1000;
 
   // NEW: Determine the start time based on whether totalSeconds is set for a fixed length.
-  const start =
-    totalSeconds !== null && totalSeconds > 0
+  let start =
+    totalSeconds !== null && Number.isFinite(totalSeconds) && totalSeconds > 0
       ? end - totalSeconds * 1000 + interval // Fixed-length mode
       : firstItem.timeMs; // Variable-length mode: start from the first data point
 
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start > end) {
+    return [];
+  }
+
+  // Guard against extreme spans causing V8 OOM by clamping start to at most MAX_TIME_POINTS buckets.
+  const estimatedPoints = Math.floor((end - start) / interval) + 1;
+  if (estimatedPoints > MAX_TIME_POINTS) {
+    start = end - (MAX_TIME_POINTS - 1) * interval;
+  }
+
   // Generate the ideal time points for the chart's x-axis.
   const timePoints: number[] = [];
-  for (let t = start; t <= end; t += interval) {
+  for (let t = start; t <= end && timePoints.length < MAX_TIME_POINTS; t += interval) {
     timePoints.push(t);
   }
 
@@ -385,4 +407,44 @@ export function calculateLossRate(chartData: any[], taskId: number): number {
 
   const lossRate = (lostCount / totalCount) * 100;
   return Math.round(lossRate * 10) / 10; // 保留1位小数
+}
+
+/**
+ * O(N log N) 预排序单指针时间锚点聚类，替代原 O(N²) 线性扫描 anchors。
+ * 对于已按时间升序的输入，与顺序扫描首个满足 |a - ts| <= toleranceMs 的锚点在数学上完全等价。
+ */
+export interface PingClusterRow {
+  time: string;
+  [taskId: number]: number | null;
+}
+
+export function clusterPingRecords(
+  data: Array<{ time: string; task_id: number; value: number }>,
+  toleranceMs: number
+): PingClusterRow[] {
+  if (!data || data.length === 0) return [];
+  const safeTolerance = Number.isFinite(toleranceMs) && toleranceMs >= 0 ? toleranceMs : 0;
+
+  const timed = data
+    .map((rec) => ({ rec, ts: Date.parse(rec.time) }))
+    .filter((entry) => Number.isFinite(entry.ts));
+  if (timed.length === 0) return [];
+
+  timed.sort((a, b) => a.ts - b.ts);
+
+  const rows: PingClusterRow[] = [];
+  let curAnchor = -Infinity;
+  let curRow: PingClusterRow | null = null;
+
+  for (let i = 0; i < timed.length; i++) {
+    const { rec, ts } = timed[i];
+    if (!curRow || ts - curAnchor > safeTolerance) {
+      curAnchor = ts;
+      curRow = { time: new Date(ts).toISOString() };
+      rows.push(curRow);
+    }
+    curRow[rec.task_id] = rec.value < 0 ? null : rec.value;
+  }
+
+  return rows;
 }

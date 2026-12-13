@@ -1,4 +1,4 @@
-import React, { useState, useRef, useCallback } from "react";
+import React, { useState, useRef, useCallback, useEffect } from "react";
 import {
   Popover,
   PopoverContent,
@@ -24,8 +24,17 @@ const MiniPingChartFloat: React.FC<FloatMiniPingChartProps> = ({
   const [open, setOpen] = useState(false);
   const hoverTimeoutRef = useRef<number | null>(null);
 
+  useEffect(() => {
+    return () => {
+      if (hoverTimeoutRef.current !== null) {
+        clearTimeout(hoverTimeoutRef.current);
+        hoverTimeoutRef.current = null;
+      }
+    };
+  }, []);
+
   const handleMouseEnter = useCallback(() => {
-    if (hoverTimeoutRef.current) {
+    if (hoverTimeoutRef.current !== null) {
       clearTimeout(hoverTimeoutRef.current);
     }
     hoverTimeoutRef.current = window.setTimeout(() => {
@@ -34,7 +43,7 @@ const MiniPingChartFloat: React.FC<FloatMiniPingChartProps> = ({
   }, []);
 
   const handleMouseLeave = useCallback(() => {
-    if (hoverTimeoutRef.current) {
+    if (hoverTimeoutRef.current !== null) {
       clearTimeout(hoverTimeoutRef.current);
     }
     hoverTimeoutRef.current = window.setTimeout(() => {
@@ -42,11 +51,11 @@ const MiniPingChartFloat: React.FC<FloatMiniPingChartProps> = ({
     }, 200);
   }, []);
 
-  const handleClick = useCallback(() => {
-    if (hoverTimeoutRef.current) {
+  const handleTriggerPointerDown = useCallback(() => {
+    if (hoverTimeoutRef.current !== null) {
       clearTimeout(hoverTimeoutRef.current);
+      hoverTimeoutRef.current = null;
     }
-    setOpen((prev) => !prev);
   }, []);
 
   const responsiveWidth = typeof chartWidth === 'number' ? `${chartWidth}px` : chartWidth;
@@ -57,7 +66,7 @@ const MiniPingChartFloat: React.FC<FloatMiniPingChartProps> = ({
         <span
           onMouseEnter={handleMouseEnter}
           onMouseLeave={handleMouseLeave}
-          onClick={handleClick}
+          onPointerDown={handleTriggerPointerDown}
           style={{ cursor: "pointer" }}
           className="flex items-center justify-center"
         >

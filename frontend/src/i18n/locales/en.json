@@ -27,7 +27,23 @@
     "password_strength_error": "Password must contain uppercase, lowercase letters, and numbers",
     "password_too_short_error": "Password must be at least 8 characters long",
     "qr_fetch_error": "Unable to load qrcode",
-    "title": "Account"
+    "title": "Account",
+    "2fa": "Two-Factor Authentication (2FA)",
+    "2fa_code_invalid": "Please enter a 6-digit verification code",
+    "2fa_code_label": "6-digit verification code",
+    "2fa_disable_confirm_desc": "Enter the 6-digit code from your authenticator app to disable 2FA.",
+    "2fa_disable_failed": "Failed to disable 2FA",
+    "2fa_disable_success": "2FA has been disabled",
+    "2fa_disabled_desc": "Use Google Authenticator or an OTP app to enhance account security",
+    "2fa_enable_failed": "Failed to enable 2FA",
+    "2fa_enable_success": "2FA has been enabled",
+    "2fa_enabled_desc": "2FA protection is enabled",
+    "2fa_scan_desc": "Scan the QR code with your authenticator app and enter the 6-digit code to activate.",
+    "change_password": "Change Password",
+    "confirm_disable_2fa": "Confirm Disable",
+    "confirm_enable_2fa": "Verify & Enable",
+    "current_username": "Current Username",
+    "username": "Change Username"
   },
   "account_settings": {
     "bind_github": "Bind GitHub Account",
@@ -290,7 +306,14 @@
     "update_available": "New version available",
     "updated_successfully": "Updated successfully",
     "weight": "Weight",
-    "map": "Map"
+    "map": "Map",
+    "enable": "Enable",
+    "no_results": "No results",
+    "retry": "Retry",
+    "saved_successfully": "Saved successfully",
+    "sort": "Sort",
+    "submitting": "Submitting...",
+    "unknown": "Unknown"
   },
   "copy": "Copy",
   "copy_success": "Copied!",
@@ -351,7 +374,12 @@
     "logging_in": "Logging in..."
   },
   "logs": {
-    "title": "Logs"
+    "title": "Logs",
+    "details": "Log Details",
+    "message": "Message",
+    "per_page": "Per page",
+    "time": "Time",
+    "type": "Type"
   },
   "network_speed": "Network Speed",
   "nodeCard": {
@@ -395,7 +423,8 @@
     "totalTransfer": "Total Transfer",
     "totalUpload": "Total Upload",
     "uptime": "Uptime",
-    "virtualization": "Virtualization"
+    "virtualization": "Virtualization",
+    "latency": "Latency"
   },
   "nodes": {
     "empty": "No server data available",
@@ -403,7 +432,11 @@
   },
   "notification": {
     "load": {
-      "title": "Load"
+      "title": "Load",
+      "add_rule": "Add Load Alert Rule",
+      "duration": "Duration",
+      "metric": "Metric",
+      "threshold": "Threshold"
     },
     "offline": {
       "batch_edit": "Batch Edit",
@@ -416,7 +449,13 @@
       "tips": "To prevent frequent notifications, we use a grace period:</br> <b>Grace Period</b>: If a client goes offline and doesn't reconnect within this time, an offline notification will be sent.",
       "title": "Offline"
     },
-    "title": "Notification"
+    "title": "Notification",
+    "traffic_report": {
+      "errors": {
+        "fetch_failed": "Failed to fetch traffic reports"
+      },
+      "title": "Traffic Report Alerts"
+    }
   },
   "page_not_found": "The server cannot find the specific page you're trying to access.",
   "ping": {
@@ -428,7 +467,12 @@
     "task": "Task",
     "task_view": "Task View",
     "title": "Latency",
-    "type": "Type"
+    "type": "Type",
+    "bind_tasks": "Edit Associated Tasks",
+    "default_on": "Apply to new nodes by default",
+    "default_on_description": "Please select at least one server or enable default apply",
+    "default_on_short": "[Default for new nodes]",
+    "select_tasks": "Select Tasks"
   },
   "pwa": {
     "browser": "Browser Mode",
@@ -479,7 +523,16 @@
     "loading": "Loading...",
     "login_method": "Login Method",
     "session_id": "Session ID",
-    "title": "Sessions"
+    "title": "Sessions",
+    "all_deleted_successfully": "All sessions revoked",
+    "confirm_delete_all": "Revoke all sessions?",
+    "confirm_revoke": "Revoke this session?",
+    "deleted_successfully": "Session revoked",
+    "failed_to_delete": "Failed to revoke session",
+    "failed_to_delete_all": "Failed to revoke all sessions",
+    "ip": "IP Address",
+    "revoke": "Revoke",
+    "user_agent": "Device / Browser"
   },
   "settings": {
     "api": {
@@ -580,7 +633,9 @@
       "template_description": "Komari will send notifications according to the notification template",
       "test_description": "Send a test message",
       "test_title": "Send test message",
-      "title": "Notifications"
+      "title": "Notifications",
+      "provider_fetch_failed": "Failed to fetch notification providers",
+      "provider_settings_fetch_failed": "Failed to fetch provider settings"
     },
     "record": {
       "enabled": "Enable Record",
@@ -619,7 +674,9 @@
       "script_domain_description": "Define the connection address for the installation script panel, convenient for users with multiple domains, and will not affect access to other domains. Leave empty to use the current domain.",
       "send_ip_addr_to_guest": "Show partial IP address to guests",
       "send_ip_addr_to_guest_description": "Under non-logged-in conditions, partial IP address information can be viewed through common:getNodes, in the form of 9.*.*.* / fe80:*:*:*:*:*:*:*. Used for displaying IP in some themes.",
-      "title": "Site"
+      "title": "Site",
+      "cors_origin_check_enabled": "API CORS Origin Check",
+      "cors_origin_check_enabled_description": "Verify Origin header on cross-origin API requests"
     },
     "sso": {
       "callback_url_tips": "Configure your SSO provider with this callback URL: {{url}}",
@@ -646,9 +703,40 @@
       "provider_description": "Choose the authentication provider for single sign-on",
       "provider_fields": "OAuth Parameter",
       "provider_fields_description": "Details of the login method you choose",
-      "title": "Single Sign-On"
+      "title": "Single Sign-On",
+      "provider_fetch_failed": "Failed to fetch SSO providers",
+      "provider_save_failed": "Failed to save SSO settings",
+      "provider_settings_fetch_failed": "Failed to fetch SSO settings"
     },
-    "title": "Settings"
+    "title": "Settings",
+    "database": {
+      "actions": {
+        "optimize": "Optimize Tables",
+        "vacuum": "VACUUM (Reclaim Space)",
+        "vacuum_full": "VACUUM FULL"
+      },
+      "confirm_description": "This operation compacts database storage and may briefly block writes.",
+      "confirm_title": "Confirm Database Maintenance",
+      "invalid_response": "Invalid database response",
+      "load_error": "Failed to load database info",
+      "local_total": "Local Database Total",
+      "local_total_description": "Combined disk usage of local database files",
+      "locations": {
+        "external": "External",
+        "local": "Local"
+      },
+      "main": "Main Database",
+      "maintaining": "Maintaining...",
+      "maintenance_button": "Run Maintenance",
+      "maintenance_description": "View database file sizes and reclaim unused storage space.",
+      "maintenance_error": "Database maintenance failed",
+      "maintenance_partial_failure": "Database maintenance partially failed",
+      "maintenance_success": "Database maintenance completed",
+      "maintenance_title": "Database Maintenance",
+      "monitoring": "Monitoring Database",
+      "operation_failed": "Operation failed",
+      "title": "Database Maintenance"
+    }
   },
   "status_settings": "Status Settings",
   "themeCustomizer": {
@@ -749,7 +837,10 @@
       }
     },
     "backgroundMaskOpacity": "Mask Opacity",
-    "backgroundMaskOpacityHint": "Overlays white (light mode) or black (dark mode) on the background image to improve text readability."
+    "backgroundMaskOpacityHint": "Overlays white (light mode) or black (dark mode) on the background image to improve text readability.",
+    "showRamDiskTotal": "Show Total RAM/Disk",
+    "showRamDiskTotalDescription": "Display used / total for RAM and Disk.",
+    "title": "Live Theme Customizer"
   },
   "terminal": {
     "disconnect": "Disconnected",
@@ -916,5 +1007,32 @@
       "stale": "Exchange rates are not the latest",
       "updatedAt": "Exchange rates updated at {{value}}"
     }
-  }
+  },
+  "copy_failed": "Copy failed, please copy manually",
+  "setup": {
+    "confirmPassword": "Confirm Password",
+    "confirmPasswordPlaceholder": "Re-enter password",
+    "desc": "First-time setup: create your administrator account.",
+    "error": {
+      "failed": "Setup failed",
+      "network": "Network error, please retry",
+      "passwordMin": "Password must be at least 6 characters",
+      "passwordMismatch": "Passwords do not match",
+      "usernameMin": "Username must be at least 3 characters"
+    },
+    "hint": "This page only appears on initial deployment and disappears once completed.",
+    "password": "Password",
+    "passwordPlaceholder": "Enter password (at least 6 characters)",
+    "submit": "Complete Setup",
+    "submitting": "Setting up...",
+    "success": {
+      "desc": "Administrator account created, redirecting to dashboard...",
+      "title": "🎉 Setup Complete"
+    },
+    "title": "Initial Setup",
+    "username": "Admin Username",
+    "usernamePlaceholder": "Enter username (at least 3 characters)"
+  },
+  "warn_https_desc": "You are using an insecure HTTP connection.",
+  "warn_websocket_desc": "Realtime connection failed; falling back or retrying."
 }

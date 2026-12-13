@@ -27,7 +27,23 @@
     "password_strength_error": "密码必须包含大写，小写字母和数字",
     "password_too_short_error": "密码长度必须至少8位",
     "qr_fetch_error": "无法加载二维码",
-    "title": "账户"
+    "title": "账户",
+    "2fa": "双因素认证 (2FA)",
+    "2fa_code_invalid": "请输入 6 位数字验证码",
+    "2fa_code_label": "6 位验证码",
+    "2fa_disable_confirm_desc": "请输入当前身份验证器中的 6 位动态验证码以确认关闭 2FA。",
+    "2fa_disable_failed": "关闭 2FA 失败",
+    "2fa_disable_success": "双因素认证已关闭",
+    "2fa_disabled_desc": "使用 Google Authenticator 或 OTP 应用增强账户安全",
+    "2fa_enable_failed": "启用 2FA 失败",
+    "2fa_enable_success": "双因素认证已成功启用",
+    "2fa_enabled_desc": "已启用 2FA 认证保护",
+    "2fa_scan_desc": "请使用身份验证器 App 扫描二维码后，输入 6 位动态验证码完成激活。",
+    "change_password": "修改密码",
+    "confirm_disable_2fa": "确认关闭",
+    "confirm_enable_2fa": "验证并启用",
+    "current_username": "当前用户名",
+    "username": "修改用户名"
   },
   "account_settings": {
     "bind_github": "绑定GitHub账户",
@@ -146,7 +162,7 @@
       "namePlaceholder": "Name",
       "noData": "没有数据",
       "nodeList": "节点列表",
-      "noResults": "No results",
+      "noResults": "无匹配结果",
       "price": "价格",
       "priceTips": "0不显示，-1表示免费",
       "searchByName": "查找服务器",
@@ -290,7 +306,14 @@
     "update": "更新",
     "update_available": "有新版本",
     "updated_successfully": "成功更新",
-    "weight": "权重"
+    "weight": "权重",
+    "enable": "启用",
+    "no_results": "无结果",
+    "retry": "重试",
+    "saved_successfully": "保存成功",
+    "sort": "排序",
+    "submitting": "提交中...",
+    "unknown": "未知"
   },
   "copy": "复制",
   "copy_success": "已复制到剪贴板",
@@ -338,20 +361,25 @@
   },
   "login": {
     "desc": "登录到 Komari 控制面板。",
-    "failed": "Login failed.",
-    "logging_in": "Logging in...",
+    "failed": "登录失败",
+    "logging_in": "登录中...",
     "login_with": "使用 {{provider}} 登录",
     "login_with_github": "使用 GitHub 登录",
-    "network_error": "Network error.",
+    "network_error": "网络错误",
     "password": "密码",
     "password_placeholder": "请输入您的密码",
-    "required": "Username and password are required.",
+    "required": "请输入用户名和密码",
     "title": "登录",
     "two_factor": "双因素认证",
     "username": "用户名"
   },
   "logs": {
-    "title": "日志"
+    "title": "日志",
+    "details": "日志详情",
+    "message": "消息内容",
+    "per_page": "每页条数",
+    "time": "时间",
+    "type": "类型"
   },
   "mapView": {
     "activeCountries": "{{count}} 个活跃国家 / 地区",
@@ -425,7 +453,8 @@
     "totalTransfer": "总传输",
     "totalUpload": "总上传",
     "uptime": "运行时间",
-    "virtualization": "虚拟化"
+    "virtualization": "虚拟化",
+    "latency": "延迟"
   },
   "nodeDisplay": {
     "defaultView": "默认视图",
@@ -439,7 +468,11 @@
   },
   "notification": {
     "load": {
-      "title": "负载通知"
+      "title": "负载通知",
+      "add_rule": "新建负载告警规则",
+      "duration": "持续时间",
+      "metric": "指标",
+      "threshold": "阈值"
     },
     "offline": {
       "batch_edit": "批量修改",
@@ -452,7 +485,13 @@
       "tips": "为了避免频繁发送通知，我们设置了宽限期：</br> <b>宽限期</b>：客户端离线后，如果在这段时间内没有重新上线，就会发送离线通知",
       "title": "离线通知"
     },
-    "title": "通知"
+    "title": "通知",
+    "traffic_report": {
+      "errors": {
+        "fetch_failed": "获取流量报表失败"
+      },
+      "title": "流量日报/周报/月报告警"
+    }
   },
   "page_not_found": "真不巧，网页被小鞠吃掉了。",
   "ping": {
@@ -464,7 +503,12 @@
     "task": "任务",
     "task_view": "任务视图",
     "title": "延迟监测",
-    "type": "类型"
+    "type": "类型",
+    "bind_tasks": "编辑关联的任务",
+    "default_on": "默认适用于所有新节点",
+    "default_on_description": "请选择至少一个服务器或开启默认适用",
+    "default_on_short": "[默认包含新节点]",
+    "select_tasks": "选择任务"
   },
   "pwa": {
     "browser": "浏览器模式",
@@ -573,7 +617,16 @@
     "loading": "加载中...",
     "login_method": "登入方式",
     "session_id": "会话 ID",
-    "title": "会话管理"
+    "title": "会话管理",
+    "all_deleted_successfully": "所有会话已清除",
+    "confirm_delete_all": "确认注销所有会话？",
+    "confirm_revoke": "确认注销该会话？",
+    "deleted_successfully": "会话清除成功",
+    "failed_to_delete": "清除失败",
+    "failed_to_delete_all": "清除失败",
+    "ip": "IP 地址",
+    "revoke": "注销",
+    "user_agent": "设备/浏览器"
   },
   "settings": {
     "api": {
@@ -612,7 +665,7 @@
       "test_button": "测试",
       "test_description": "测试选定的GEOIP数据库",
       "test_title": "测试GeoIP",
-      "title": "GeoIP",
+      "title": "GeoIP 设置",
       "update_error": "更新 GeoIP 数据库失败",
       "update_success": "GeoIP 数据库更新成功",
       "update_title": "更新 GeoIP 数据库"
@@ -674,7 +727,9 @@
       "template_description": "Komari 将按照消息通知模板发送通知",
       "test_description": "发送测试消息",
       "test_title": "发送测试消息",
-      "title": "通知"
+      "title": "通知",
+      "provider_fetch_failed": "获取消息提供商失败",
+      "provider_settings_fetch_failed": "获取设置失败"
     },
     "record": {
       "enabled": "开启历史记录",
@@ -713,7 +768,9 @@
       "script_domain_description": "为安装脚本定义面板的连接地址，方便多个域名的用户，并不会影响其他域名的访问。留空使用当前域名。",
       "send_ip_addr_to_guest": "向访客显示部分IP地址",
       "send_ip_addr_to_guest_description": "未登录的情况下可以通过 common:getNodes 查看部分IP地址信息，形如 9.*.*.* / fe80:*:*:*:*:*:*:*。用于部分主题展示IP。",
-      "title": "站点"
+      "title": "站点",
+      "cors_origin_check_enabled": "API CORS 跨域源校验",
+      "cors_origin_check_enabled_description": "启用跨域来源防护"
     },
     "sso": {
       "callback_url_tips": "回调地址：{{url}}",
@@ -740,9 +797,40 @@
       "provider_description": "选择用于单点登录的身份验证提供商",
       "provider_fields": "登录参数",
       "provider_fields_description": "设置您选择登录方式的详细信息",
-      "title": "单点登录"
+      "title": "单点登录",
+      "provider_fetch_failed": "获取 SSO 提供商失败",
+      "provider_save_failed": "保存失败",
+      "provider_settings_fetch_failed": "获取设置失败"
     },
-    "title": "设置"
+    "title": "设置",
+    "database": {
+      "actions": {
+        "optimize": "优化数据表",
+        "vacuum": "VACUUM（回收空间）",
+        "vacuum_full": "VACUUM FULL（完全重建）"
+      },
+      "confirm_description": "该操作将整理压缩数据库空间，期间可能短暂阻塞写入。",
+      "confirm_title": "确认执行数据库维护",
+      "invalid_response": "数据库响应格式无效",
+      "load_error": "加载数据库信息失败",
+      "local_total": "本地数据库总占用",
+      "local_total_description": "所有本地数据库文件合计磁盘占用",
+      "locations": {
+        "external": "外部",
+        "local": "本地"
+      },
+      "main": "主数据库",
+      "maintaining": "维护中...",
+      "maintenance_button": "执行维护",
+      "maintenance_description": "查看数据库占用并执行空间回收与优化。",
+      "maintenance_error": "数据库维护失败",
+      "maintenance_partial_failure": "数据库维护部分失败",
+      "maintenance_success": "数据库维护完成",
+      "maintenance_title": "数据库维护",
+      "monitoring": "监控时序库",
+      "operation_failed": "操作失败",
+      "title": "数据库维护"
+    }
   },
   "status_settings": "状态显示设置",
   "terminal": {
@@ -904,7 +992,10 @@
         "label": "速度仪表"
       }
     },
-    "themeSettings": "主题设置"
+    "themeSettings": "主题设置",
+    "showRamDiskTotal": "显示内存/磁盘总量",
+    "showRamDiskTotalDescription": "在卡片与表格中显示已用 / 总量。",
+    "title": "实时主题自定义"
   },
   "time": {
     "ago": "前",
@@ -916,5 +1007,32 @@
     "mode": "显示模式"
   },
   "warn_https": "当前连接不是 HTTPS！您的敏感数据存在严重风险。请立即采取措施确保连接安全！复制操作可能无法使用！",
-  "warn_websocket": "RPC2 请求失败，请检查网络连接或服务器状态！"
+  "warn_websocket": "RPC2 请求失败，请检查网络连接或服务器状态！",
+  "copy_failed": "复制失败，请手动选择复制",
+  "setup": {
+    "confirmPassword": "确认密码",
+    "confirmPasswordPlaceholder": "请再次输入密码",
+    "desc": "首次部署，请设置管理员账号和密码",
+    "error": {
+      "failed": "设置失败",
+      "network": "网络错误，请重试",
+      "passwordMin": "密码至少 6 个字符",
+      "passwordMismatch": "两次输入的密码不一致",
+      "usernameMin": "用户名至少 3 个字符"
+    },
+    "hint": "此页面仅在首次部署时出现，设置完成后将自动消失",
+    "password": "密码",
+    "passwordPlaceholder": "请输入密码（至少 6 个字符）",
+    "submit": "完成设置",
+    "submitting": "正在设置...",
+    "success": {
+      "desc": "管理员账号创建成功，正在跳转到控制面板...",
+      "title": "🎉 设置完成"
+    },
+    "title": "初始化设置",
+    "username": "管理员用户名",
+    "usernamePlaceholder": "请输入用户名（至少 3 个字符）"
+  },
+  "warn_https_desc": "当前连接未使用 HTTPS 加密，存在安全风险。",
+  "warn_websocket_desc": "实时状态连接异常，正在回退或重试。"
 }

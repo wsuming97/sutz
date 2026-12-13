@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
 import { useLiveData } from "@/contexts/LiveDataContext";
 import { useTranslation } from "react-i18next";
@@ -34,15 +34,34 @@ export default function InstancePage({ uuid }: InstancePageProps) {
   // Find the node
   const node = nodeList?.find((n) => n.uuid === uuid);
 
-  // Initial data loading
+  // Initial data loading with AbortController & null-safe response guard
   useEffect(() => {
     if (!uuid) return;
-    
-    fetch(`/api/recent/${uuid}`)
-      .then((res) => res.json())
-      .then((data) => setRecent(data.data.slice(-length)))
-      .catch((err) => console.error("Failed to fetch recent data:", err));
+    const controller = new AbortController();
+
+    fetch(`/api/recent/${encodeURIComponent(uuid)}`, { signal: controller.signal })
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      })
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        const list = Array.isArray(data?.data) ? data.data : [];
+        setRecent(list.slice(-length));
+      })
+      .catch((err) => {
+        if (err?.name === "AbortError") return;
+        console.error("Failed to fetch recent data:", err);
+        setRecent([]);
+      });
+
+    return () => controller.abort();
   }, [uuid, length]);
+
+  const realtimeRecords = useMemo(
+    () => liveDataToRecords(uuid ?? "", recent),
+    [uuid, recent]
+  );
 
   // Dynamic data updates
   useEffect(() => {
@@ -109,7 +128,7 @@ export default function InstancePage({ uuid }: InstancePageProps) {
         </div>
 
         {chartView === "load" ? (
-          <LoadChart uuid={uuid ?? ""} data={liveDataToRecords(uuid ?? "", recent)} />
+          <LoadChart uuid={uuid ?? ""} data={realtimeRecords} />
         ) : (
           <PingChart uuid={uuid ?? ""} />
         )}

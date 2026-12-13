@@ -18,6 +18,7 @@ import {
 import React from "react";
 import { toast } from "sonner";
 import Loading from "@/components/loading";
+import { generateSecureKey } from "@/utils/unitHelper";
 
 export default function GeneralSettings() {
   const { t } = useTranslation();
@@ -95,7 +96,7 @@ export default function GeneralSettings() {
               onClick={async () => {
                 const el = document.getElementById("geoip-test-input") as HTMLInputElement;
                 const ip = el?.value || "";
-                const result = await fetch(`/api/admin/test/geoip?ip=${ip}`);
+                const result = await fetch(`/api/admin/test/geoip?ip=${encodeURIComponent(ip)}`);
                 const data = await result.json();
                 setGeoipTestResult(
                   JSON.stringify(data.data, null, 2) || t("common.no_results", "无结果")
@@ -127,18 +128,8 @@ const ApiCard = ({ settings }: { settings: SettingsResponse }) => {
     settings?.auto_discovery_key || ""
   );
 
-  const generateRandomString = () => {
-    const chars =
-      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-    let result = "";
-    for (let i = 0; i < 24; i++) {
-      result += chars.charAt(Math.floor(Math.random() * chars.length));
-    }
-    return result;
-  };
-
   const handleGenerateApiKey = () => {
-    const newApiKey = generateRandomString();
+    const newApiKey = generateSecureKey(24);
     setApiValues(newApiKey);
   };
 

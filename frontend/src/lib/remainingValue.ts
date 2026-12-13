@@ -42,7 +42,13 @@ export type RemainingValueSnapshot = {
 
 const SYMBOL_TO_ISO: Record<string, string> = {
   "\u00a5": "CNY",
+  "\uffe5": "CNY",
   "$": "USD",
+  "HK$": "HKD",
+  "NT$": "TWD",
+  "C$": "CAD",
+  "A$": "AUD",
+  "S$": "SGD",
   "\u20ac": "EUR",
   "\u00a3": "GBP",
   "\u20bd": "RUB",

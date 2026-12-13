@@ -53,7 +53,7 @@ const NotificationSettings = () => {
   React.useEffect(() => {
     if (!currentMessageSender) return;
     setMessageLoading(true);
-    fetch(`/api/admin/settings/message-sender?provider=${currentMessageSender}`)
+    fetch(`/api/admin/settings/message-sender?provider=${encodeURIComponent(currentMessageSender)}`)
       .then((res) => res.json())
       .then((data) => {
         if (data.status === "success" && data.data) {

@@ -10,6 +10,10 @@ import type {
 } from "../types/rpc2";
 import { RPC2ConnectionState } from "../types/rpc2";
 
+const MAX_RECONNECT_BACKOFF_MS = 30_000;
+const COOLDOWN_RETRY_INTERVAL_MS = 60_000;
+const CONNECT_TIMEOUT_MS = 10_000;
+
 /**
  * RPC2 客户端类
  * 支持通过 WebSocket 和 HTTP POST 调用 JSON-RPC 2.0 接口
@@ -17,24 +21,28 @@ import { RPC2ConnectionState } from "../types/rpc2";
 export class RPC2Client {
   private ws: WebSocket | null = null;
   private connectionState: RPC2ConnectionStateType = RPC2ConnectionState.DISCONNECTED;
+  private connectionGen = 0;
+  private manualDisconnect = false;
+  private nextCooldownRetryAt = 0;
   private requestId = 0;
-  private pendingRequests = new Map<string | number, {
-    resolve: (value: any) => void;
-    reject: (reason?: any) => void;
-    timeout?: NodeJS.Timeout;
-  }>();
+  private pendingRequests = new Map<
+    string | number,
+    {
+      resolve: (value: any) => void;
+      reject: (reason?: any) => void;
+      timeout?: ReturnType<typeof setTimeout>;
+    }
+  >();
   private reconnectAttempts = 0;
-  private reconnectTimeout?: NodeJS.Timeout;
-  private heartbeatInterval?: NodeJS.Timeout;
+  private reconnectTimeout?: ReturnType<typeof setTimeout>;
+  private connectTimeout?: ReturnType<typeof setTimeout>;
+  private heartbeatInterval?: ReturnType<typeof setInterval>;
   private eventListeners: RPC2EventListeners = {};
- 
+
   private readonly baseUrl: string;
   private readonly options: Required<RPC2ConnectionOptions>;
 
-  constructor(
-    baseUrl = "/api/rpc2",
-    options: RPC2ConnectionOptions = {}
-  ) {
+  constructor(baseUrl = "/api/rpc2", options: RPC2ConnectionOptions = {}) {
     this.baseUrl = baseUrl;
     this.options = {
       autoConnect: true,
@@ -50,7 +58,6 @@ export class RPC2Client {
       ...options,
     };
 
-    // 自动建立连接
     if (this.options.autoConnect) {
       this.autoConnect();
     }
@@ -64,6 +71,13 @@ export class RPC2Client {
   }
 
   /**
+   * 获取当前在途请求数量（便于监控与测试断言无泄漏）
+   */
+  get pendingRequestCount(): number {
+    return this.pendingRequests.size;
+  }
+
+  /**
    * 设置事件监听器
    */
   setEventListeners(listeners: RPC2EventListeners): void {
@@ -74,20 +88,36 @@ export class RPC2Client {
    * 建立 WebSocket 连接
    */
   async connect(): Promise<void> {
-    if (this.connectionState === RPC2ConnectionState.CONNECTED || 
-        this.connectionState === RPC2ConnectionState.CONNECTING) {
+    if (
+      this.connectionState === RPC2ConnectionState.CONNECTED ||
+      this.connectionState === RPC2ConnectionState.CONNECTING
+    ) {
       return;
     }
 
+    this.manualDisconnect = false;
+    if (this.reconnectTimeout) {
+      clearTimeout(this.reconnectTimeout);
+      this.reconnectTimeout = undefined;
+    }
+    if (this.connectTimeout) {
+      clearTimeout(this.connectTimeout);
+      this.connectTimeout = undefined;
+    }
+
+    // 清理可能残留的旧连接，避免僵尸 socket 覆写状态
+    this.disposeSocket(this.ws);
+    this.ws = null;
+
+    const gen = ++this.connectionGen;
     this.setConnectionState(RPC2ConnectionState.CONNECTING);
 
     try {
       const wsUrl = this.getWebSocketUrl();
       const ws = new WebSocket(wsUrl);
       this.ws = ws;
-      this.setupWebSocketHandlers();
+      this.setupWebSocketHandlers(ws, gen);
 
-      // 等待连接建立（不覆盖已设置的处理器，避免丢失心跳与状态更新）
       await new Promise<void>((resolve, reject) => {
         const handleOpen = () => {
           cleanup();
@@ -97,24 +127,68 @@ export class RPC2Client {
           cleanup();
           reject(new Error("WebSocket 连接失败"));
         };
+        const handleClose = () => {
+          cleanup();
+          reject(new Error("WebSocket 连接关闭"));
+        };
         const timeout = setTimeout(() => {
           cleanup();
+          if (gen === this.connectionGen && this.ws === ws) {
+            this.disposeSocket(ws);
+            this.ws = null;
+          } else {
+            this.disposeSocket(ws);
+          }
           reject(new Error("WebSocket 连接超时"));
-        }, 10000);
+        }, CONNECT_TIMEOUT_MS);
+        this.connectTimeout = timeout;
 
         const cleanup = () => {
           clearTimeout(timeout);
+          if (this.connectTimeout === timeout) {
+            this.connectTimeout = undefined;
+          }
           ws.removeEventListener("open", handleOpen);
           ws.removeEventListener("error", handleError);
+          ws.removeEventListener("close", handleClose);
         };
 
         ws.addEventListener("open", handleOpen, { once: true });
         ws.addEventListener("error", handleError, { once: true });
+        ws.addEventListener("close", handleClose, { once: true });
       });
     } catch (error) {
-      this.setConnectionState(RPC2ConnectionState.ERROR);
-      this.eventListeners.onError?.(error as Error);
+      if (gen === this.connectionGen) {
+        this.stopHeartbeat();
+        this.setConnectionState(RPC2ConnectionState.ERROR);
+        this.eventListeners.onError?.(error as Error);
+        this.scheduleReconnectIfAllowed();
+      }
       throw error;
+    }
+  }
+
+  /**
+   * 外部恢复事件（如网络 online、页签可见或 Provider 重新挂载）触发温和重连。
+   * 当 force=true（如 StrictMode 重新挂载）时，允许清除 manualDisconnect 并尝试恢复连接。
+   */
+  reconnectIfNeeded(force = false): void {
+    if (typeof window === "undefined") {
+      return;
+    }
+    if (!force && (this.manualDisconnect || !this.options.autoConnect)) {
+      return;
+    }
+    if (force) {
+      this.manualDisconnect = false;
+    }
+    if (
+      this.connectionState === RPC2ConnectionState.DISCONNECTED ||
+      this.connectionState === RPC2ConnectionState.ERROR
+    ) {
+      this.reconnectAttempts = 0;
+      this.nextCooldownRetryAt = 0;
+      this.autoConnect();
     }
   }
 
@@ -122,42 +196,43 @@ export class RPC2Client {
    * 自动建立连接（非阻塞）
    */
   private autoConnect(): void {
-    // Skip during SSR/SSG
-    if (typeof window === 'undefined') {
+    if (typeof window === "undefined") {
+      return;
+    }
+    if (this.manualDisconnect) {
+      return;
+    }
+    if (
+      this.connectionState !== RPC2ConnectionState.DISCONNECTED &&
+      this.connectionState !== RPC2ConnectionState.ERROR
+    ) {
       return;
     }
 
-    if (this.connectionState !== RPC2ConnectionState.DISCONNECTED) {
-      return;
-    }
-
-    // 异步尝试连接，不阻塞构造函数
     this.connect().catch((error) => {
-      console.warn("自动连接失败:", error.message);
-      // 连接失败时，如果启用了自动重连，会在 onclose 处理器中进行重连
+      console.warn("自动连接失败:", error?.message ?? error);
     });
   }
 
   /**
-   * 断开 WebSocket 连接
+   * 断开 WebSocket 连接（不篡改 this.options.autoReconnect，兼容 StrictMode 重挂载）
    */
   disconnect(): void {
-    this.options.autoReconnect = false;
+    this.manualDisconnect = true;
+    this.connectionGen++;
+
     if (this.reconnectTimeout) {
       clearTimeout(this.reconnectTimeout);
       this.reconnectTimeout = undefined;
     }
-
-    // 清理心跳包定时器
-    if (this.heartbeatInterval) {
-      clearInterval(this.heartbeatInterval);
-      this.heartbeatInterval = undefined;
+    if (this.connectTimeout) {
+      clearTimeout(this.connectTimeout);
+      this.connectTimeout = undefined;
     }
 
-    if (this.ws) {
-      this.ws.close();
-      this.ws = null;
-    }
+    this.stopHeartbeat();
+    this.disposeSocket(this.ws);
+    this.ws = null;
 
     this.setConnectionState(RPC2ConnectionState.DISCONNECTED);
     this.clearPendingRequests(new Error("连接已断开"));
@@ -183,24 +258,30 @@ export class RPC2Client {
     };
 
     if (options.notification) {
-      // 通知请求，不期望响应
       this.sendMessage(request);
       return undefined as TResult;
     }
 
     return new Promise<TResult>((resolve, reject) => {
+      const id = request.id!;
       const timeout = setTimeout(() => {
-        this.pendingRequests.delete(request.id!);
+        this.pendingRequests.delete(id);
         reject(new Error(`请求超时: ${method}`));
       }, options.timeout || this.options.requestTimeout);
 
-      this.pendingRequests.set(request.id!, {
+      this.pendingRequests.set(id, {
         resolve,
         reject,
         timeout,
       });
 
-      this.sendMessage(request);
+      try {
+        this.sendMessage(request);
+      } catch (err) {
+        clearTimeout(timeout);
+        this.pendingRequests.delete(id);
+        reject(err);
+      }
     });
   }
 
@@ -236,7 +317,7 @@ export class RPC2Client {
       }
 
       const jsonResponse: JSONRPC2Response<TResult> = await response.json();
-      
+
       if ("error" in jsonResponse) {
         throw new Error(`RPC Error ${jsonResponse.error.code}: ${jsonResponse.error.message}`);
       }
@@ -253,12 +334,14 @@ export class RPC2Client {
   /**
    * 批量调用（仅支持 HTTP）
    */
-  async batchCall(requests: Array<{
-    method: string;
-    params?: any;
-    notification?: boolean;
-  }>): Promise<any[]> {
-    const batchRequest: JSONRPC2BatchRequest = requests.map(req => ({
+  async batchCall(
+    requests: Array<{
+      method: string;
+      params?: any;
+      notification?: boolean;
+    }>
+  ): Promise<any[]> {
+    const batchRequest: JSONRPC2BatchRequest = requests.map((req) => ({
       jsonrpc: "2.0",
       method: req.method,
       params: req.params,
@@ -277,8 +360,8 @@ export class RPC2Client {
       }
 
       const jsonResponse: JSONRPC2BatchResponse = await response.json();
-      
-      return jsonResponse.map(res => {
+
+      return jsonResponse.map((res) => {
         if ("error" in res) {
           throw new Error(`RPC Error ${res.error.code}: ${res.error.message}`);
         }
@@ -293,65 +376,76 @@ export class RPC2Client {
   }
 
   /**
-   * 自动选择调用方式（优先使用 WebSocket）
+   * 自动选择调用方式（优先使用 WebSocket；受冷却期约束，不绕过重连上限形成 2s 风暴）
    */
   async call<TParams = any, TResult = any>(
     method: string,
     params?: TParams,
     options: RPC2CallOptions = {}
   ): Promise<TResult> {
-    // 如果启用了自动连接，且当前未连接，尝试建立连接（不阻塞使用 HTTP 回退）
-    if (this.options.autoConnect && 
-        this.connectionState === RPC2ConnectionState.DISCONNECTED) {
+    if (
+      this.options.autoConnect &&
+      !this.manualDisconnect &&
+      (this.connectionState === RPC2ConnectionState.DISCONNECTED ||
+        this.connectionState === RPC2ConnectionState.ERROR) &&
+      Date.now() >= this.nextCooldownRetryAt
+    ) {
+      // 冷却期到达后允许做一次低频恢复探测，避免 ERROR 态永久假死且杜绝 2s 重连风暴
+      this.nextCooldownRetryAt = Date.now() + COOLDOWN_RETRY_INTERVAL_MS;
+      this.reconnectAttempts = 0;
       this.autoConnect();
     }
 
-    // 策略：
-    // 1) WS 已连接 → 尝试 WS；失败则回退一次 HTTP
-    // 2) 其他状态（未连/连接中/重连中/错误）→ 直接 HTTP
     if (this.connectionState === RPC2ConnectionState.CONNECTED) {
       try {
         return await this.callViaWebSocket(method, params, options);
-      } catch (wsErr) {
-        // 回退一次 HTTP
-        try {
-          return await this.callViaHTTP(method, params, options);
-        } catch (httpErr) {
-          // HTTP 也失败，抛出 HTTP 错误（信息更贴近最终失败原因）
-          throw httpErr;
-        }
+      } catch {
+        return await this.callViaHTTP(method, params, options);
       }
     }
 
-    // 未连或重连等情况下，直接使用 HTTP
     return this.callViaHTTP(method, params, options);
   }
 
   private getWebSocketUrl(): string {
-    // Guard against SSR/SSG
-    if (typeof window === 'undefined') {
-      throw new Error('WebSocket connections are not available during server-side rendering');
-    }
-    // Guard against SSR/SSG
-    if (typeof window === 'undefined') {
-      throw new Error('WebSocket connections are not available during server-side rendering');
+    if (typeof window === "undefined") {
+      throw new Error("WebSocket connections are not available during server-side rendering");
     }
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
     const host = window.location.host;
     return `${protocol}//${host}${this.baseUrl}`;
   }
 
-  private setupWebSocketHandlers(): void {
-    if (!this.ws) return;
+  private disposeSocket(ws: WebSocket | null): void {
+    if (!ws) return;
+    try {
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onclose = null;
+      ws.onerror = null;
+      if (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN) {
+        ws.close();
+      }
+    } catch {
+      // ignore socket close errors during disposal
+    }
+  }
 
-    this.ws.onopen = () => {
+  private setupWebSocketHandlers(ws: WebSocket, gen: number): void {
+    ws.onopen = () => {
+      if (gen !== this.connectionGen || this.ws !== ws) {
+        this.disposeSocket(ws);
+        return;
+      }
       this.setConnectionState(RPC2ConnectionState.CONNECTED);
       this.reconnectAttempts = 0;
-      this.startHeartbeat(); // 启动心跳包
+      this.nextCooldownRetryAt = 0;
+      this.startHeartbeat();
       this.eventListeners.onConnect?.();
     };
 
-    this.ws.onmessage = (event) => {
+    ws.onmessage = (event) => {
+      if (gen !== this.connectionGen || this.ws !== ws) return;
       try {
         const data = JSON.parse(event.data);
         this.handleMessage(data);
@@ -361,31 +455,48 @@ export class RPC2Client {
       }
     };
 
-    this.ws.onclose = () => {
+    ws.onclose = () => {
+      if (gen !== this.connectionGen || this.ws !== ws) return;
+      this.ws = null;
+      this.stopHeartbeat();
       this.setConnectionState(RPC2ConnectionState.DISCONNECTED);
-      this.stopHeartbeat(); // 停止心跳包
+      // 立即释放所有在途请求，使其无需空等 30s 超时即可回退 HTTP
+      this.clearPendingRequests(new Error("WebSocket 连接已断开"));
       this.eventListeners.onDisconnect?.();
-      
-      if (this.options.autoReconnect && 
-          this.reconnectAttempts < this.options.maxReconnectAttempts) {
-        this.attemptReconnect();
-      }
+
+      this.scheduleReconnectIfAllowed();
     };
 
-    this.ws.onerror = () => {
+    ws.onerror = () => {
+      if (gen !== this.connectionGen || this.ws !== ws) return;
       console.warn("WebSocket 连接错误，RPC2 将使用 HTTP 回退。");
       this.eventListeners.onError?.(new Error("WebSocket 连接错误"));
     };
   }
 
+  private scheduleReconnectIfAllowed(): void {
+    if (this.manualDisconnect || !this.options.autoReconnect) {
+      return;
+    }
+    if (this.reconnectTimeout) {
+      return;
+    }
+    if (this.reconnectAttempts < this.options.maxReconnectAttempts) {
+      this.attemptReconnect();
+    } else {
+      // 重试上限耗尽后进入冷却期，阻止 call() 每 2s 重复拉起 WS 握手
+      this.nextCooldownRetryAt = Date.now() + COOLDOWN_RETRY_INTERVAL_MS;
+    }
+  }
+
   private handleMessage(data: JSONRPC2Response): void {
-    if (!data.id) return; // 忽略通知响应
+    if (!data.id) return;
 
     const pending = this.pendingRequests.get(data.id);
     if (!pending) return;
 
     this.pendingRequests.delete(data.id);
-    
+
     if (pending.timeout) {
       clearTimeout(pending.timeout);
     }
@@ -423,27 +534,23 @@ export class RPC2Client {
     this.pendingRequests.clear();
   }
 
-  /**
-   * 启动心跳包
-   */
   private startHeartbeat(): void {
-    // 如果未启用心跳包，则不启动
     if (!this.options.enableHeartbeat) {
       return;
     }
-    
-    // 先清理之前的心跳包定时器
+
     this.stopHeartbeat();
-    
-    // 按配置的间隔发送心跳包
+
     this.heartbeatInterval = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) {
+        return;
+      }
       if (this.ws && this.ws.readyState === WebSocket.OPEN) {
         try {
-          // 发送心跳包作为通知请求（不期望响应）
           const heartbeatRequest: JSONRPC2Request = {
             jsonrpc: "2.0",
             method: "rpc.ping",
-            params: { timestamp: Date.now() }
+            params: { timestamp: Date.now() },
           };
           this.ws.send(JSON.stringify(heartbeatRequest));
         } catch (error) {
@@ -453,9 +560,6 @@ export class RPC2Client {
     }, this.options.heartbeatInterval);
   }
 
-  /**
-   * 停止心跳包
-   */
   private stopHeartbeat(): void {
     if (this.heartbeatInterval) {
       clearInterval(this.heartbeatInterval);
@@ -468,13 +572,20 @@ export class RPC2Client {
     this.setConnectionState(RPC2ConnectionState.RECONNECTING);
     this.eventListeners.onReconnecting?.(this.reconnectAttempts);
 
+    // 指数退避 + 0~20% 随机抖动，防止服务端恢复时同步重连风暴
+    const baseDelay = Math.min(
+      MAX_RECONNECT_BACKOFF_MS,
+      this.options.reconnectInterval * Math.pow(2, this.reconnectAttempts - 1)
+    );
+    const jitter = Math.floor(baseDelay * 0.2 * Math.random());
+    const delay = baseDelay + jitter;
+
     this.reconnectTimeout = setTimeout(() => {
+      this.reconnectTimeout = undefined;
+      if (this.manualDisconnect) return;
       this.connect().catch(() => {
-        // 重连失败会触发 onclose，从而继续重连或停止
+        // 失败由 connect() 的 catch 统一调度下一次退避或进入冷却
       });
-    }, this.options.reconnectInterval);
+    }, delay);
   }
 }
-
-// 注意：避免在模块级别创建默认实例，以免在多处导入时重复建立 WebSocket 连接。
-// 请通过 RPC2Provider + useRPC2Call/useRPC2 使用该客户端，或在需要的地方手动创建实例。

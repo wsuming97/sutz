@@ -6,20 +6,33 @@ import {
 } from "@/components/admin/NodeTable/schema/node";
 import { DataTableRefreshContext } from "@/components/admin/NodeTable/schema/DataTableRefreshContext";
 import { Pencil } from "lucide-react";
-import { t } from "i18next";
+import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Button, Dialog, Flex, IconButton, TextField } from "@radix-ui/themes";
 
 export function EditDialog({ item }: { item: z.infer<typeof schema> }) {
+  const { t } = useTranslation();
   const [form, setForm] = React.useState<ClientFormData & { weight: number }>({
     name: item.name || "",
-    token: item.token || "", // 从 item 初始化 token
-    remark: item.remark || "", // 从 item 初始化 remark
-    public_remark: item.public_remark || "", // 从 item 初始化 public_remark
+    token: item.token || "",
+    remark: item.remark || "",
+    public_remark: item.public_remark || "",
     weight: item.weight || 0,
   });
   const [loading, setLoading] = React.useState(false);
   const [open, setOpen] = React.useState(false);
+
+  React.useEffect(() => {
+    if (open) {
+      setForm({
+        name: item.name || "",
+        token: item.token || "",
+        remark: item.remark || "",
+        public_remark: item.public_remark || "",
+        weight: item.weight || 0,
+      });
+    }
+  }, [open, item]);
 
   const refreshTable = React.useContext(DataTableRefreshContext);
 
@@ -30,13 +43,14 @@ export function EditDialog({ item }: { item: z.infer<typeof schema> }) {
     onSuccess?: () => void
   ) {
     setLoadingCallback(true);
-    fetch(`/api/admin/client/${uuid}/edit`, {
+    fetch(`/api/admin/client/${encodeURIComponent(uuid)}/edit`, {
       method: "POST",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(formData),
     })
-      .then(async (res) => {
-        if (onSuccess) onSuccess();
-        if (res.status === 200) {
+      .then((res) => {
+        if (res.ok) {
+          if (onSuccess) onSuccess();
           if (refreshTable) refreshTable();
           toast.success(t("admin.nodeEdit.saveSuccess", "保存成功"));
         } else {

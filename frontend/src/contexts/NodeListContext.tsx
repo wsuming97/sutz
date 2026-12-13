@@ -2,6 +2,7 @@
 
 import React from "react";
 import { useRPC2Call } from "./RPC2Context";
+import { usePublicInfo } from "./PublicInfoContext";
 import { stringToBytes } from "@/utils/unitHelper";
 
 export type NodeBasicInfo = {
@@ -111,6 +112,8 @@ export const NodeListProvider: React.FC<{ children: React.ReactNode }> = ({
   const [isLoading, setIsLoading] = React.useState<boolean>(true);
   const [error, setError] = React.useState<string | null>(null);
   const { call } = useRPC2Call();
+  const { publicInfo } = usePublicInfo();
+  const needSetup = Boolean(publicInfo?.need_setup);
 
   const refresh = React.useCallback(() => {
     // setIsLoading(true);
@@ -165,8 +168,12 @@ export const NodeListProvider: React.FC<{ children: React.ReactNode }> = ({
   }, [call]);
 
   React.useEffect(() => {
+    if (needSetup) {
+      setIsLoading(false);
+      return;
+    }
     refresh();
-  }, [refresh]);
+  }, [refresh, needSetup]);
 
   const contextValue = React.useMemo(
     () => ({ nodeList, isLoading, error, refresh }),

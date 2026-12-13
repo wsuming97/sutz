@@ -13,20 +13,20 @@ import {
 } from "@/components/ui/drawer";
 import { Label } from "@/components/ui/label";
 import { Copy } from "lucide-react";
-import { t } from "i18next";
+import { useTranslation } from "react-i18next";
 import { Button, IconButton } from "@radix-ui/themes";
 import { copyToClipboard } from "@/utils/copyHelper";
+import { formatBytes as formatByteSize } from "@/utils/unitHelper";
 
 function formatBytes(bytes?: number | string): string {
-  if (!bytes || isNaN(Number(bytes))) return "-";
-  const sizes = ["Bytes", "KB", "MB", "GB", "TB"];
-  let b = Number(bytes);
-  if (b === 0) return "0 Bytes";
-  const i = Math.floor(Math.log(b) / Math.log(1024));
-  return parseFloat((b / Math.pow(1024, i)).toFixed(2)) + " " + sizes[i];
+  if (bytes === undefined || bytes === null || bytes === "") return "-";
+  const num = Number(bytes);
+  if (!Number.isFinite(num)) return "-";
+  return formatByteSize(num);
 }
 
 export function TableCellViewer({ item }: { item: z.infer<typeof schema> }) {
+  const { t } = useTranslation();
   const isMobile = useIsMobile();
 
   return (

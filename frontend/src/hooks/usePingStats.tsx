@@ -36,43 +36,54 @@ function createEmptyStats({
 }
 
 function buildPingHistory(records: PingRecord[]): PingHistoryPoint[] {
-  const sortedRecords = records
-    .map((record) => ({
-      ...record,
-      timestamp: new Date(record.time).getTime(),
-    }))
-    .filter((record) => Number.isFinite(record.timestamp))
-    .sort((left, right) => left.timestamp - right.timestamp);
-
-  if (sortedRecords.length === 0) {
+  if (!records || records.length === 0) {
     return [];
   }
 
-  const firstTime = sortedRecords[0].timestamp;
-  const lastTime = sortedRecords[sortedRecords.length - 1].timestamp;
-  const bucketCount = Math.min(HISTORY_BUCKET_COUNT, sortedRecords.length);
+  let firstTime = Infinity;
+  let lastTime = -Infinity;
+  const parsed: Array<{ ts: number; value: number }> = [];
+
+  for (let i = 0; i < records.length; i++) {
+    const ts = Date.parse(records[i].time);
+    if (!Number.isFinite(ts)) continue;
+    if (ts < firstTime) firstTime = ts;
+    if (ts > lastTime) lastTime = ts;
+    parsed.push({ ts, value: records[i].value });
+  }
+
+  if (parsed.length === 0) {
+    return [];
+  }
+
+  const bucketCount = Math.min(HISTORY_BUCKET_COUNT, parsed.length);
   const bucketSize = Math.max(1, (lastTime - firstTime) / bucketCount);
+  const sumLat = new Float64Array(bucketCount);
+  const cntValid = new Int32Array(bucketCount);
+  const cntTotal = new Int32Array(bucketCount);
 
-  return Array.from({ length: bucketCount }, (_, index) => {
-    const startTime = firstTime + bucketSize * index;
-    const endTime = index === bucketCount - 1 ? lastTime + 1 : startTime + bucketSize;
-    const bucketRecords = sortedRecords.filter(
-      (record) => record.timestamp >= startTime && record.timestamp < endTime,
-    );
-    const validLatencyRecords = bucketRecords.filter((record) => record.value >= 0);
-    const lostRecords = bucketRecords.length - validLatencyRecords.length;
-    const latency =
-      validLatencyRecords.length > 0
-        ? validLatencyRecords.reduce((sum, record) => sum + record.value, 0) / validLatencyRecords.length
-        : null;
-    const loss = bucketRecords.length > 0 ? (lostRecords / bucketRecords.length) * 100 : null;
+  // 单趟 O(N) 线性分桶，替代 28 次全量 filter O(28N)
+  for (let i = 0; i < parsed.length; i++) {
+    const { ts, value } = parsed[i];
+    const idx = Math.min(bucketCount - 1, Math.max(0, Math.floor((ts - firstTime) / bucketSize)));
+    cntTotal[idx]++;
+    if (value >= 0) {
+      sumLat[idx] += value;
+      cntValid[idx]++;
+    }
+  }
 
-    return {
-      time: new Date(startTime).toISOString(),
-      latency,
-      loss,
+  const result: PingHistoryPoint[] = new Array(bucketCount);
+  for (let i = 0; i < bucketCount; i++) {
+    const total = cntTotal[i];
+    const valid = cntValid[i];
+    result[i] = {
+      time: new Date(firstTime + bucketSize * i).toISOString(),
+      latency: valid > 0 ? sumLat[i] / valid : null,
+      loss: total > 0 ? ((total - valid) / total) * 100 : null,
     };
-  });
+  }
+  return result;
 }
 
 export function usePingStats(uuid: string, hours: number = 24, enabled: boolean = true): PingStats {
@@ -151,6 +162,7 @@ export function usePingStats(uuid: string, hours: number = 24, enabled: boolean 
 
     void fetchStats();
     const refreshTimer = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
       void fetchStats(true);
     }, PING_RECORDS_AUTO_REFRESH_MS);
 

@@ -27,8 +27,8 @@ export function Callouts() {
     return null;
   }
 
-  // If both conditions are met, don't show any callouts
-  if (ishttps && !showCallout) {
+  // 当 HTTPS 正常且实时连接正常（showCallout === true）时，不显示任何告警
+  if (ishttps && showCallout) {
     return null;
   }
 

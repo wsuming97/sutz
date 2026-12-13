@@ -12,7 +12,7 @@ import {
   ChartLegend,
 } from "@/components/ui/chart";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid } from "recharts";
-import { cutPeakValues, interpolateNullsLinear } from "@/utils/RecordHelper";
+import { clusterPingRecords, cutPeakValues, interpolateNullsLinear } from "@/utils/RecordHelper";
 import Tips from "@/components/ui/tips";
 import { Eye, EyeOff, MoreHorizontal } from "lucide-react";
 import { useRPC2Call } from "@/contexts/RPC2Context";
@@ -156,6 +156,7 @@ const PingChart = ({ uuid }: { uuid: string }) => {
 
     void fetchChartData();
     const refreshTimer = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
       void fetchChartData(true);
     }, PING_RECORDS_AUTO_REFRESH_MS);
 
@@ -180,43 +181,20 @@ const PingChart = ({ uuid }: { uuid: string }) => {
       6000,
       Math.max(800, Math.floor(fallbackIntervalSec * 1000 * 0.25))
     );
-    const grouped: Record<number, any> = {};
-    const anchors: number[] = [];
-    for (const rec of data) {
-      const ts = new Date(rec.time).getTime();
-      let anchor: number | null = null;
-      for (const a of anchors) {
-        if (Math.abs(a - ts) <= toleranceMs) {
-          anchor = a;
-          break;
-        }
-      }
-      const use = anchor ?? ts;
-      if (!grouped[use]) {
-        grouped[use] = { time: new Date(use).toISOString() };
-        if (anchor === null) anchors.push(use);
-      }
-      grouped[use][rec.task_id] = rec.value < 0 ? null : rec.value;
-    }
-    const merged = Object.values(grouped).sort(
-      (a: any, b: any) =>
-        new Date(a.time).getTime() - new Date(b.time).getTime()
-    );
+    const merged = clusterPingRecords(data, toleranceMs);
+    if (!merged.length) return [];
 
-    const lastTs = new Date(
-      (merged as any[])[(merged as any[]).length - 1].time
-    ).getTime();
+    const lastTs = Date.parse(merged[merged.length - 1].time);
     const fromTs = lastTs - hours * 3600_000;
     let startIdx = 0;
-    for (let i = 0; i < (merged as any[]).length; i++) {
-      const ts = new Date((merged as any[])[i].time).getTime();
+    for (let i = 0; i < merged.length; i++) {
+      const ts = Date.parse(merged[i].time);
       if (ts >= fromTs) {
         startIdx = Math.max(0, i - 1);
         break;
       }
     }
-    const clipped = (merged as any[]).slice(startIdx);
-    return clipped;
+    return merged.slice(startIdx);
   }, [remoteData, tasks, hours]);
 
   const chartData = useMemo(() => {
@@ -496,7 +474,9 @@ const PingChart = ({ uuid }: { uuid: string }) => {
                         : "-"}
                     </span>
                     <span>
-                      {`${Number(task.loss).toFixed(1)}%${t("chart.lossRate")}`}
+                      {typeof task.loss === "number" && Number.isFinite(task.loss)
+                        ? `${task.loss.toFixed(1)}%${t("chart.lossRate")}`
+                        : `-${t("chart.lossRate")}`}
                     </span>{typeof task.p99_p50_ratio === "number" && (
                       <span title="p99/p50">
                         {task.p99_p50_ratio.toFixed(1)}
@@ -593,9 +573,9 @@ const PingChart = ({ uuid }: { uuid: string }) => {
             >
               {t("chart.cutPeak")}
               <Tips>
-                <span
-                  dangerouslySetInnerHTML={{ __html: t("chart.cutPeak_tips") }}
-                />
+                <span className="whitespace-pre-line">
+                  {String(t("chart.cutPeak_tips")).replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, "")}
+                </span>
               </Tips>
             </label>
           </div>

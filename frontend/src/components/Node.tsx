@@ -11,7 +11,7 @@ import { Separator } from "@/components/ui/separator";
 import type { NodeBasicInfo } from "@/contexts/NodeListContext";
 import type { LiveData, Record } from "../types/LiveData";
 import { getOSImage, getOSName } from "@/utils";
-import { formatBytes } from "@/utils/unitHelper";
+import { formatBillingCycleLabel, formatBytes } from "@/utils/unitHelper";
 import { useTheme } from "@/contexts/ThemeContext";
 import { type PingHistoryPoint, type PingStats, usePingStats } from "@/hooks/usePingStats";
 
@@ -241,7 +241,7 @@ interface NodeProps {
   pingStatsEnabled?: boolean;
 }
 
-const Node = ({ basic, live, online, pingStatsEnabled = false }: NodeProps) => {
+const Node = React.memo(({ basic, live, online, pingStatsEnabled = false }: NodeProps) => {
   const [t] = useTranslation();
   const { themeConfig } = useTheme();
   const pingStats = usePingStats(basic.uuid, 24, pingStatsEnabled);
@@ -394,16 +394,7 @@ const Node = ({ basic, live, online, pingStatsEnabled = false }: NodeProps) => {
             // 价格行文字（上行）：免费直接显示【免费】，付费显示价格/周期
             const compactPriceLine = (() => {
               if (!basic.price || basic.price <= 0) return t("common.free", { defaultValue: "免费" });
-              const cycleLabel = (() => {
-                if (basic.billing_cycle >= 27 && basic.billing_cycle <= 32) return t("common.monthly");
-                if (basic.billing_cycle >= 87 && basic.billing_cycle <= 95) return t("common.quarterly");
-                if (basic.billing_cycle >= 175 && basic.billing_cycle <= 185) return t("common.semi_annual");
-                if (basic.billing_cycle >= 360 && basic.billing_cycle <= 370) return t("common.annual");
-                if (basic.billing_cycle >= 720 && basic.billing_cycle <= 750) return t("common.biennial");
-                if (basic.billing_cycle == -1) return t("common.once");
-                return `${basic.billing_cycle}${t("nodeCard.time_day")}`;
-              })();
-              return `${basic.currency}${basic.price}/${cycleLabel}`;
+              return `${basic.currency}${basic.price}/${formatBillingCycleLabel(basic.billing_cycle, t)}`;
             })();
 
             // 剩余天数行文字（下行）
@@ -729,7 +720,8 @@ const Node = ({ basic, live, online, pingStatsEnabled = false }: NodeProps) => {
       )}
     </Card>
   );
-};
+});
+Node.displayName = "Node";
 
 export default Node;
 
@@ -902,12 +894,12 @@ export const NodeGrid = ({ nodes, liveData }: NodeGridProps) => {
     return () => resizeObserver.disconnect();
   }, []);
 
-  const onlineNodes = React.useMemo(() => liveData?.online ?? [], [liveData?.online]);
+  const onlineSet = React.useMemo(() => new Set(liveData?.online ?? []), [liveData?.online]);
 
   const sortedNodes = React.useMemo(() => {
     return [...nodes].sort((a, b) => {
-      const aOnline = onlineNodes.includes(a.uuid);
-      const bOnline = onlineNodes.includes(b.uuid);
+      const aOnline = onlineSet.has(a.uuid);
+      const bOnline = onlineSet.has(b.uuid);
 
       if (aOnline !== bOnline) {
         return aOnline ? -1 : 1;
@@ -915,17 +907,26 @@ export const NodeGrid = ({ nodes, liveData }: NodeGridProps) => {
 
       return a.weight - b.weight;
     });
-  }, [nodes, onlineNodes]);
+  }, [nodes, onlineSet]);
+
+  // 结构稳定化签名：仅当列数或节点排列顺序实际变化时才更新 rowUuidsByIndex 并重建 IntersectionObserver
+  const rowLayoutSignature = React.useMemo(
+    () => `${columns}:${sortedNodes.map((n) => n.uuid).join(",")}`,
+    [columns, sortedNodes]
+  );
 
   const rowUuidsByIndex = React.useMemo(() => {
+    const [, uuidPart = ""] = rowLayoutSignature.split(":");
+    const uuids = uuidPart ? uuidPart.split(",") : [];
     const rows: string[][] = [];
-    sortedNodes.forEach((node, index) => {
+    uuids.forEach((uuid, index) => {
       const rowIndex = Math.floor(index / columns);
       if (!rows[rowIndex]) rows[rowIndex] = [];
-      rows[rowIndex].push(node.uuid);
+      rows[rowIndex].push(uuid);
     });
     return rows;
-  }, [sortedNodes, columns]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rowLayoutSignature]);
 
   React.useEffect(() => {
     rowUuidsByIndexRef.current = rowUuidsByIndex;
@@ -988,7 +989,7 @@ export const NodeGrid = ({ nodes, liveData }: NodeGridProps) => {
       }}
     >
       {sortedNodes.map((node, index) => {
-        const isOnline = onlineNodes.includes(node.uuid);
+        const isOnline = onlineSet.has(node.uuid);
         const nodeData =
           liveData && liveData.data ? liveData.data[node.uuid] : undefined;
         const rowIndex = Math.floor(index / columns);

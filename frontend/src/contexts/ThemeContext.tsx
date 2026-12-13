@@ -13,6 +13,11 @@ import React, {
 import { useTheme as useNextTheme } from "next-themes";
 import { updateSettings } from "@/lib/api";
 import i18n, { detectClientLanguage, normalizeLanguage } from "@/i18n/config";
+import { usePublicInfo } from "./PublicInfoContext";
+import { useAccount } from "./AccountContext";
+import { sanitizeBackgroundImageUrl } from "@/utils/securityHelper";
+
+export { sanitizeBackgroundImageUrl };
 
 export type ColorTheme = "default" | "ocean" | "sunset" | "forest" | "midnight" | "rose";
 export type CardLayout = "classic" | "modern" | "minimal" | "detailed" | "compact";
@@ -491,7 +496,7 @@ function normalizeThemeConfigOverrides(input: unknown): Partial<ThemeConfig> {
   if (statusDesign) result.statusDesign = statusDesign;
   if (graphDesign) result.graphDesign = graphDesign;
   if (showRamDiskTotal !== undefined) result.showRamDiskTotal = showRamDiskTotal;
-  if (backgroundImageUrl !== undefined) result.backgroundImageUrl = backgroundImageUrl;
+  if (backgroundImageUrl !== undefined) result.backgroundImageUrl = sanitizeBackgroundImageUrl(backgroundImageUrl);
   if (backgroundBlurEnabled !== undefined) result.backgroundBlurEnabled = backgroundBlurEnabled;
   if (backgroundBlurType) result.backgroundBlurType = backgroundBlurType;
   if (backgroundBlurIntensity !== undefined) {
@@ -692,6 +697,8 @@ export function useTheme() {
 
 export const ThemeProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const { setTheme: setNextTheme } = useNextTheme();
+  const { publicInfo, isLoading: publicInfoLoading } = usePublicInfo();
+  const { account, loading: accountLoading } = useAccount();
   const [localThemeOverrides, setLocalThemeOverrides] = useState<Partial<ThemeConfig>>(readInitialThemeOverrides);
   const [localStatusCardsOverrides, setLocalStatusCardsOverrides] =
     useState<Partial<StatusCardsVisibility>>(readInitialStatusCardsOverrides);
@@ -706,7 +713,11 @@ export const ThemeProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   const [managedSettingsSignature, setManagedSettingsSignature] = useState(
     getManagedSettingsSignature({})
   );
-  const [adminState, setAdminState] = useState<AdminState>("loading");
+  const adminState: AdminState = accountLoading
+    ? "loading"
+    : account?.logged_in
+      ? "yes"
+      : "no";
   const rawManagedSettingsRef = useRef<Record<string, unknown>>({});
   const pendingAdminPatchRef = useRef<ManagedThemeSettings>({});
   const queuedSaveRef = useRef<Record<string, unknown> | null>(null);
@@ -924,48 +935,13 @@ export const ThemeProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     [applyAdminOrLocalPatch, managedSettingsSignature]
   );
 
+  // 复用 PublicInfoContext，避免首页重复请求 /api/public
   useEffect(() => {
-    let mounted = true;
-
-    fetch("/api/public")
-      .then((res) => (res.ok ? res.json() : null))
-      .then((resp) => {
-        if (!mounted) return;
-        const rawSettings = parseThemeSettings(resp?.data?.theme_settings);
-        applyManagedSettings(rawSettings);
-        setIsThemeLoaded(true);
-      })
-      .catch(() => {
-        if (!mounted) return;
-        applyManagedSettings({});
-        setIsThemeLoaded(true);
-      });
-
-    return () => {
-      mounted = false;
-    };
-  }, [applyManagedSettings]);
-
-  useEffect(() => {
-    let mounted = true;
-
-    fetch("/api/me")
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (mounted) {
-          setAdminState(data?.logged_in ? "yes" : "no");
-        }
-      })
-      .catch(() => {
-        if (mounted) {
-          setAdminState("no");
-        }
-      });
-
-    return () => {
-      mounted = false;
-    };
-  }, []);
+    if (publicInfoLoading) return;
+    const rawSettings = parseThemeSettings(publicInfo?.theme_settings);
+    applyManagedSettings(rawSettings);
+    setIsThemeLoaded(true);
+  }, [publicInfo?.theme_settings, publicInfoLoading, applyManagedSettings]);
 
   useEffect(() => {
     if (adminState === "loading") {
@@ -1048,7 +1024,8 @@ export const ThemeProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     document.body.style.backgroundPosition = "";
     document.body.style.backgroundAttachment = "";
 
-    if (!themeConfig.backgroundImageUrl) {
+    const safeBackgroundUrl = sanitizeBackgroundImageUrl(themeConfig.backgroundImageUrl);
+    if (!safeBackgroundUrl) {
       delete document.body.dataset.customBackground;
       document.body.style.removeProperty("--komari-custom-background-image");
       document.body.style.removeProperty("--komari-custom-background-filter");
@@ -1068,7 +1045,7 @@ export const ThemeProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     document.body.dataset.customBackground = "true";
     document.body.style.setProperty(
       "--komari-custom-background-image",
-      `url("${cssString(themeConfig.backgroundImageUrl)}")`
+      `url("${cssString(safeBackgroundUrl)}")`
     );
     document.body.style.setProperty("--komari-custom-background-filter", filter);
     document.body.style.setProperty("--komari-custom-background-bleed", bleed);
@@ -1147,7 +1124,7 @@ export const ThemeProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     [setLocalThemePatch]
   );
   const setBackgroundImageUrl = useCallback(
-    (url: string) => setLocalThemePatch({ backgroundImageUrl: url }),
+    (url: string) => setLocalThemePatch({ backgroundImageUrl: sanitizeBackgroundImageUrl(url) }),
     [setLocalThemePatch]
   );
   const setBackgroundBlurEnabled = useCallback(

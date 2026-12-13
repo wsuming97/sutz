@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import {
   Table,
   TableBody,
@@ -85,80 +85,90 @@ const NodeTable: React.FC<NodeTableProps> = ({ nodes, liveData }) => {
     return sortState.order === 'asc' ? <ChevronUp size={14} /> : <ChevronDown size={14} />;
   };
 
-  const onlineNodes = liveData && liveData.online ? liveData.online : [];
+  const onlineSet = useMemo(
+    () => new Set(liveData && liveData.online ? liveData.online : []),
+    [liveData]
+  );
 
-  const getNodeData = (uuid: string): Record => {
-    const defaultLive = {
-      cpu: { usage: 0 },
-      ram: { used: 0 },
-      disk: { used: 0 },
-      network: { up: 0, down: 0, totalUp: 0, totalDown: 0 },
-      uptime: 0,
-    } as Record;
+  const getNodeData = React.useCallback(
+    (uuid: string): Record => {
+      const defaultLive = {
+        cpu: { usage: 0 },
+        ram: { used: 0 },
+        disk: { used: 0 },
+        network: { up: 0, down: 0, totalUp: 0, totalDown: 0 },
+        uptime: 0,
+      } as Record;
 
-    return liveData && liveData.data
-      ? liveData.data[uuid] || defaultLive
-      : defaultLive;
-  };
+      return liveData && liveData.data
+        ? liveData.data[uuid] || defaultLive
+        : defaultLive;
+    },
+    [liveData]
+  );
 
-  const sortedNodes = [...nodes].sort((a, b) => {
-    const aOnline = onlineNodes.includes(a.uuid);
-    const bOnline = onlineNodes.includes(b.uuid);
-    const aData = getNodeData(a.uuid);
-    const bData = getNodeData(b.uuid);
+  const sortedNodes = useMemo(() => {
+    return [...nodes].sort((a, b) => {
+      const aOnline = onlineSet.has(a.uuid);
+      const bOnline = onlineSet.has(b.uuid);
+      const aData = getNodeData(a.uuid);
+      const bData = getNodeData(b.uuid);
 
-    if (!sortState.field || sortState.order === 'default') {
-      if (aOnline !== bOnline) {
-        return aOnline ? -1 : 1;
+      if (!sortState.field || sortState.order === 'default') {
+        if (aOnline !== bOnline) {
+          return aOnline ? -1 : 1;
+        }
+        return a.weight - b.weight;
       }
-      return a.weight - b.weight;
-    }
 
-    let comparison = 0;
-    switch (sortState.field) {
-      case 'name':
-        comparison = a.name.localeCompare(b.name);
-        break;
-      case 'os':
-        comparison = a.os.localeCompare(b.os);
-        break;
-      case 'status':
-        comparison = Number(bOnline) - Number(aOnline);
-        break;
-      case 'cpu':
-        comparison = aData.cpu.usage - bData.cpu.usage;
-        break;
-      case 'ram':
-        const aRamPercent = a.mem_total ? (aData.ram.used / a.mem_total) * 100 : 0;
-        const bRamPercent = b.mem_total ? (bData.ram.used / b.mem_total) * 100 : 0;
-        comparison = aRamPercent - bRamPercent;
-        break;
-      case 'disk':
-        const aDiskPercent = a.disk_total ? (aData.disk.used / a.disk_total) * 100 : 0;
-        const bDiskPercent = b.disk_total ? (bData.disk.used / b.disk_total) * 100 : 0;
-        comparison = aDiskPercent - bDiskPercent;
-        break;
-      case 'price':
-        comparison = a.price - b.price;
-        break;
-      case 'networkUp':
-        comparison = aData.network.up - bData.network.up;
-        break;
-      case 'networkDown':
-        comparison = aData.network.down - bData.network.down;
-        break;
-      case 'totalUp':
-        comparison = aData.network.totalUp - bData.network.totalUp;
-        break;
-      case 'totalDown':
-        comparison = aData.network.totalDown - bData.network.totalDown;
-        break;
-      default:
-        comparison = 0;
-    }
+      let comparison = 0;
+      switch (sortState.field) {
+        case 'name':
+          comparison = a.name.localeCompare(b.name);
+          break;
+        case 'os':
+          comparison = a.os.localeCompare(b.os);
+          break;
+        case 'status':
+          comparison = Number(bOnline) - Number(aOnline);
+          break;
+        case 'cpu':
+          comparison = aData.cpu.usage - bData.cpu.usage;
+          break;
+        case 'ram': {
+          const aRamPercent = a.mem_total ? (aData.ram.used / a.mem_total) * 100 : 0;
+          const bRamPercent = b.mem_total ? (bData.ram.used / b.mem_total) * 100 : 0;
+          comparison = aRamPercent - bRamPercent;
+          break;
+        }
+        case 'disk': {
+          const aDiskPercent = a.disk_total ? (aData.disk.used / a.disk_total) * 100 : 0;
+          const bDiskPercent = b.disk_total ? (bData.disk.used / b.disk_total) * 100 : 0;
+          comparison = aDiskPercent - bDiskPercent;
+          break;
+        }
+        case 'price':
+          comparison = a.price - b.price;
+          break;
+        case 'networkUp':
+          comparison = aData.network.up - bData.network.up;
+          break;
+        case 'networkDown':
+          comparison = aData.network.down - bData.network.down;
+          break;
+        case 'totalUp':
+          comparison = aData.network.totalUp - bData.network.totalUp;
+          break;
+        case 'totalDown':
+          comparison = aData.network.totalDown - bData.network.totalDown;
+          break;
+        default:
+          comparison = 0;
+      }
 
-    return sortState.order === 'desc' ? -comparison : comparison;
-  });
+      return sortState.order === 'desc' ? -comparison : comparison;
+    });
+  }, [nodes, onlineSet, getNodeData, sortState]);
 
   const showPriceColumn = nodes.some(node => node.price !== 0);
   const tableColumnCount = showPriceColumn ? 10 : 9;
@@ -266,7 +276,7 @@ const NodeTable: React.FC<NodeTableProps> = ({ nodes, liveData }) => {
           </TableHeader>
         <TableBody>
           {sortedNodes.map((node) => {
-            const isOnline = onlineNodes.includes(node.uuid);
+            const isOnline = onlineSet.has(node.uuid);
             const nodeData = getNodeData(node.uuid);
             const isExpanded = expandedRows.has(node.uuid);
 

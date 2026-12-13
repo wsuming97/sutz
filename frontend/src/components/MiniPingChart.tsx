@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useCallback } from "react";
+import { useEffect, useId, useMemo, useState, useCallback } from "react";
 import { Card } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
 import Loading from "@/components/loading";
@@ -10,7 +10,7 @@ import {
 } from "@/components/ui/chart";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid } from "recharts";
 import { useTranslation } from "react-i18next";
-import { cutPeakValues, interpolateNullsLinear } from "@/utils/RecordHelper";
+import { clusterPingRecords, cutPeakValues, interpolateNullsLinear } from "@/utils/RecordHelper";
 import Tips from "./ui/tips";
 import { useRPC2Call } from "@/contexts/RPC2Context";
 import { fetchPingRecords, PING_RECORDS_AUTO_REFRESH_MS, type PingRecord, type PingTaskInfo } from "@/lib/pingRecords";
@@ -48,6 +48,7 @@ const MiniPingChart = ({
   const [hiddenLines, setHiddenLines] = useState<Record<string, boolean>>({});
   const [t] = useTranslation();
   const [cutPeak, setCutPeak] = useState(false);
+  const cutPeakId = useId();
   const { call } = useRPC2Call();
   useEffect(() => {
     if (!uuid.trim()) {
@@ -82,6 +83,7 @@ const MiniPingChart = ({
 
     void fetchChartData();
     const refreshTimer = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
       void fetchChartData(true);
     }, PING_RECORDS_AUTO_REFRESH_MS);
 
@@ -109,30 +111,7 @@ const MiniPingChart = ({
       Math.max(800, (minTaskInterval * 1000 * 0.4) | 0)
     );
 
-    const grouped: Record<string, any> = {}; // key: anchor timestamp(ms)
-    const anchors: number[] = [];
-
-    for (const rec of data) {
-      const ts = new Date(rec.time).getTime();
-      let anchor: number | null = null;
-      // 线性扫描量通常较小（点数有限），后续如需优化可改为二分。
-      for (const a of anchors) {
-        if (Math.abs(a - ts) <= toleranceMs) {
-          anchor = a;
-          break;
-        }
-      }
-      const use = anchor ?? ts;
-      if (!grouped[use]) {
-        grouped[use] = { time: new Date(use).toISOString() };
-        if (anchor === null) anchors.push(use);
-      }
-      grouped[use][rec.task_id] = rec.value < 0 ? null : rec.value; // 负值隐藏
-    }
-
-    let rows = Object.values(grouped).sort(
-      (a: any, b: any) => new Date(a.time).getTime() - new Date(b.time).getTime()
-    );
+    let rows = clusterPingRecords(data, toleranceMs);
 
     if (cutPeak && tasks.length > 0) {
       const taskKeys = tasks.map((t) => String(t.id));
@@ -324,10 +303,14 @@ const MiniPingChart = ({
         )
       )}
       <div className="flex items-center gap-2 pt-1" style={{ display: loading ? "none" : "flex" }}>
-        <Switch id="cut-peak" checked={cutPeak} onCheckedChange={setCutPeak} />
-        <label htmlFor="cut-peak" className="text-sm font-medium flex items-center gap-1 flex-row cursor-pointer">
+        <Switch id={cutPeakId} checked={cutPeak} onCheckedChange={setCutPeak} />
+        <label htmlFor={cutPeakId} className="text-sm font-medium flex items-center gap-1 flex-row cursor-pointer">
           {t("chart.cutPeak")}
-          <Tips mode="popup" side="top"><span dangerouslySetInnerHTML={{ __html: t("chart.cutPeak_tips") }} /></Tips>
+          <Tips mode="popup" side="top">
+            <span className="whitespace-pre-line">
+              {String(t("chart.cutPeak_tips")).replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, "")}
+            </span>
+          </Tips>
         </label>
 
       </div>

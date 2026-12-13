@@ -66,7 +66,7 @@ const NotificationEditForm = ({
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        onSubmit({ enable: enabled, cooldown: 3000, grace_period: grace });
+        onSubmit({ enable: enabled, cooldown: initialValues.cooldown, grace_period: grace });
       }}
       className="flex flex-col gap-2"
     >
@@ -314,7 +314,7 @@ const OfflineNotificationTable = ({
                   })()}
                 </TableCell>
                 <TableCell>
-                  <ActionButtons offlineNotifications={notif} />
+                  <ActionButtons offlineNotifications={notif} nodeUuid={node.uuid} />
                 </TableCell>
               </TableRow>
             );
@@ -327,8 +327,10 @@ const OfflineNotificationTable = ({
 
 const ActionButtons = ({
   offlineNotifications,
+  nodeUuid,
 }: {
   offlineNotifications: OfflineNotification | undefined;
+  nodeUuid: string;
 }) => {
   const { t } = useTranslation();
   const { refresh } = useOfflineNotification();
@@ -359,7 +361,7 @@ const ActionButtons = ({
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify([
                   {
-                    client: offlineNotifications?.client,
+                    client: offlineNotifications?.client ?? nodeUuid,
                     ...values,
                   },
                 ]),

@@ -11,16 +11,10 @@ import {
 } from "@/components/admin/SettingCard";
 import { DatabaseMaintenanceCard } from "@/components/admin/DatabaseMaintenanceCard";
 import Loading from "@/components/loading";
-import { useState } from "react";
-import { toast } from "sonner";
 
 export default function SiteSettings() {
   const { t } = useTranslation();
   const { settings, loading, error } = useSettings();
-
-  const [restoreOpen, setRestoreOpen] = useState(false);
-  const [restoring, setRestoring] = useState(false);
-  const [restoreProgress, setRestoreProgress] = useState(0);
 
   if (loading) {
     return <Loading />;

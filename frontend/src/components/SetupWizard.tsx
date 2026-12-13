@@ -1,8 +1,10 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { usePublicInfo } from "@/contexts/PublicInfoContext";
+import { useAccount } from "@/contexts/AccountContext";
+import { useNodeList } from "@/contexts/NodeListContext";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter } from "@/components/ui/card";
@@ -16,6 +18,17 @@ import { ShieldCheck, Eye, EyeOff, Lock, User, CheckCircle2, AlertCircle, Loader
 export default function SetupWizard() {
   const { t } = useTranslation();
   const { refresh } = usePublicInfo();
+  const { refresh: refreshAccount } = useAccount();
+  const { refresh: refreshNodes } = useNodeList();
+  const redirectTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (redirectTimerRef.current !== null) {
+        window.clearTimeout(redirectTimerRef.current);
+      }
+    };
+  }, []);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -54,8 +67,10 @@ export default function SetupWizard() {
         return;
       }
       setSuccess(true);
-      setTimeout(() => {
+      redirectTimerRef.current = window.setTimeout(() => {
         refresh();
+        void refreshAccount();
+        refreshNodes();
       }, 1500);
     } catch (err) {
       setError(t("setup.error.network", "网络错误，请重试"));
