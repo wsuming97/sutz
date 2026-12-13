@@ -2,9 +2,11 @@ package accounts
 
 import (
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/komari-monitor/komari/database/dbcore"
@@ -12,6 +14,7 @@ import (
 	"github.com/komari-monitor/komari/utils"
 
 	"github.com/google/uuid"
+	"golang.org/x/crypto/bcrypt"
 )
 
 const constantSalt = "06Wm4Jv1Hkxx"
@@ -36,8 +39,14 @@ func CheckPassword(username, passwd string) (uuid string, success bool) {
 		// 静默处理错误，不显示日志
 		return "", false
 	}
-	if hashPasswd(passwd) != user.Passwd {
+	ok, needsUpgrade := VerifyPasswordHash(user.Passwd, passwd)
+	if !ok {
 		return "", false
+	}
+	if needsUpgrade {
+		if upgraded, err := HashPassword(passwd); err == nil {
+			_ = db.Model(&models.User{}).Where("uuid = ?", user.UUID).Update("passwd", upgraded).Error
+		}
 	}
 	return user.UUID, true
 }
@@ -45,7 +54,11 @@ func CheckPassword(username, passwd string) (uuid string, success bool) {
 // ForceResetPassword 强制重置用户密码
 func ForceResetPassword(username, passwd string) (err error) {
 	db := dbcore.GetDBInstance()
-	result := db.Model(&models.User{}).Where("username = ?", username).Update("passwd", hashPasswd(passwd))
+	hashed, err := HashPassword(passwd)
+	if err != nil {
+		return err
+	}
+	result := db.Model(&models.User{}).Where("username = ?", username).Update("passwd", hashed)
 	if result.Error != nil {
 		return result.Error
 	}
@@ -55,13 +68,47 @@ func ForceResetPassword(username, passwd string) (err error) {
 	return nil
 }
 
-// hashPasswd 对密码进行加盐哈希
-func hashPasswd(passwd string) string {
+// HashPassword hashes a password using bcrypt (with per-password random salt).
+func HashPassword(passwd string) (string, error) {
+	hashed, err := bcrypt.GenerateFromPassword([]byte(passwd), bcrypt.DefaultCost)
+	if err != nil {
+		return "", err
+	}
+	return string(hashed), nil
+}
+
+// VerifyPasswordHash verifies a plaintext password against either a bcrypt hash
+// or a legacy static-salted SHA-256 hash using constant-time comparison.
+// needsUpgrade is true when a legacy hash matched and should be upgraded to bcrypt.
+func VerifyPasswordHash(storedHash, passwd string) (ok bool, needsUpgrade bool) {
+	if storedHash == "" {
+		return false, false
+	}
+	if strings.HasPrefix(storedHash, "$2a$") || strings.HasPrefix(storedHash, "$2b$") || strings.HasPrefix(storedHash, "$2y$") {
+		return bcrypt.CompareHashAndPassword([]byte(storedHash), []byte(passwd)) == nil, false
+	}
+	legacy := legacyHashPasswd(passwd)
+	if subtle.ConstantTimeCompare([]byte(legacy), []byte(storedHash)) == 1 {
+		return true, true
+	}
+	return false, false
+}
+
+// legacyHashPasswd keeps backward compatibility for verifying pre-bcrypt passwords.
+func legacyHashPasswd(passwd string) string {
 	saltedPassword := passwd + constantSalt
 	hash := sha256.New()
 	hash.Write([]byte(saltedPassword))
 	hashedPassword := base64.StdEncoding.EncodeToString(hash.Sum(nil))
 	return hashedPassword
+}
+
+func hashPasswd(passwd string) string {
+	hashed, err := HashPassword(passwd)
+	if err != nil {
+		return legacyHashPasswd(passwd)
+	}
+	return hashed
 }
 
 func CreateAccount(username, passwd string) (user models.User, err error) {
@@ -180,7 +227,7 @@ func UpdateUser(uuid string, name, password, sso_type *string) error {
 	if sso_type != nil {
 		updates["sso_type"] = *sso_type
 	}
-	updates["updated_at"] = time.Now()
+	updates["updated_at"] = models.FromTime(time.Now())
 	err := db.Model(&models.User{}).Where("uuid = ?", uuid).Updates(updates).Error
 	if err != nil {
 		return err

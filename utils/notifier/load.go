@@ -18,12 +18,14 @@ import (
 
 // LoadNotificationService 管理定时器和任务
 type LoadNotificationService struct {
-	mu    sync.Mutex
-	tasks map[int][]models.LoadNotification
+	mu           sync.Mutex
+	tasks        map[int][]models.LoadNotification
+	lastNotified map[uint]time.Time
 }
 
 var LoadNotificationManager = &LoadNotificationService{
-	tasks: make(map[int][]models.LoadNotification),
+	tasks:        make(map[int][]models.LoadNotification),
+	lastNotified: make(map[uint]time.Time),
 }
 
 // Reload 重载时间表
@@ -33,10 +35,18 @@ func (m *LoadNotificationService) Reload(loadNotifications []models.LoadNotifica
 
 	corn.RemovePrefix("load-notification:")
 	m.tasks = make(map[int][]models.LoadNotification)
+	if m.lastNotified == nil {
+		m.lastNotified = make(map[uint]time.Time)
+	}
 
 	// 按Interval分组任务
 	taskGroups := make(map[int][]models.LoadNotification)
 	for _, task := range loadNotifications {
+		if !task.LastNotified.ToTime().IsZero() {
+			if cur, ok := m.lastNotified[task.Id]; !ok || task.LastNotified.ToTime().After(cur) {
+				m.lastNotified[task.Id] = task.LastNotified.ToTime()
+			}
+		}
 		taskGroups[task.Interval] = append(taskGroups[task.Interval], task)
 	}
 
@@ -59,7 +69,7 @@ func (m *LoadNotificationService) Reload(loadNotifications []models.LoadNotifica
 
 // executeLoadNotificationTask 执行单个LoadNotificationTask
 func executeLoadNotificationTask(task models.LoadNotification) {
-	// 检查是否在冷却期内
+	// 检查是否在冷却期内（同时参考内存态避免闭包快照失效）
 	if shouldSkipNotification(task) {
 		return
 	}
@@ -69,30 +79,42 @@ func executeLoadNotificationTask(task models.LoadNotification) {
 	overloadClients := make([]string, 0)
 	for _, clientUUID := range task.Clients {
 		// 获取客户端在时间窗口内的记录
-		records, err := getRecordsForClient(clientUUID, windowStart, now)
+		recs, err := getRecordsForClient(clientUUID, windowStart, now)
 		if err != nil {
 			continue
 		}
 
 		// 检查指标是否达到阈值
-		if checkMetricThreshold(records, task) {
+		if checkMetricThreshold(recs, task) {
 			overloadClients = append(overloadClients, clientUUID)
 		}
-
+	}
+	if len(overloadClients) == 0 {
+		return
 	}
 	sendLoadNotification(overloadClients, task)
+	LoadNotificationManager.mu.Lock()
+	LoadNotificationManager.lastNotified[task.Id] = now
+	LoadNotificationManager.mu.Unlock()
 	updateLastNotified(task.Id, now)
 }
 
 // shouldSkipNotification 检查是否应该跳过通知（冷却期检查）
 func shouldSkipNotification(task models.LoadNotification) bool {
-	if task.LastNotified.ToTime().IsZero() {
+	lastTime := task.LastNotified.ToTime()
+	LoadNotificationManager.mu.Lock()
+	if memTime, ok := LoadNotificationManager.lastNotified[task.Id]; ok && memTime.After(lastTime) {
+		lastTime = memTime
+	}
+	LoadNotificationManager.mu.Unlock()
+
+	if lastTime.IsZero() {
 		return false
 	}
 
 	// 计算冷却期（使用 interval 作为冷却期）
 	cooldownPeriod := time.Duration(task.Interval) * time.Minute
-	timeSinceLastNotified := time.Since(task.LastNotified.ToTime())
+	timeSinceLastNotified := time.Since(lastTime)
 
 	return timeSinceLastNotified < cooldownPeriod
 }
@@ -138,22 +160,18 @@ func getMetricValue(record models.Record, metric string) float32 {
 	case "net_out", "netout":
 		return bytesPerSecondToMbps(record.NetOut)
 	case "ram":
-		client, err := clients.GetClientByUUID(record.Client) // 确保客户端信息已加载
-		if err != nil {
-			log.Printf("Failed to get client info for %s: %v", record.Client, err)
-			return 0
-		}
 		if record.RamTotal > 0 {
+			return float32(record.Ram) / float32(record.RamTotal) * 100
+		}
+		if client, err := clients.GetClientByUUID(record.Client); err == nil && client.MemTotal > 0 {
 			return float32(record.Ram) / float32(client.MemTotal) * 100
 		}
 		return 0
 	case "swap":
-		client, err := clients.GetClientByUUID(record.Client) // 确保客户端信息已加载
-		if err != nil {
-			log.Printf("Failed to get client info for %s: %v", record.Client, err)
-			return 0
-		}
 		if record.SwapTotal > 0 {
+			return float32(record.Swap) / float32(record.SwapTotal) * 100
+		}
+		if client, err := clients.GetClientByUUID(record.Client); err == nil && client.SwapTotal > 0 {
 			return float32(record.Swap) / float32(client.SwapTotal) * 100
 		}
 		return 0
@@ -162,12 +180,10 @@ func getMetricValue(record models.Record, metric string) float32 {
 	case "temp":
 		return record.Temp
 	case "disk":
-		client, err := clients.GetClientByUUID(record.Client) // 确保客户端信息已加载
-		if err != nil {
-			log.Printf("Failed to get client info for %s: %v", record.Client, err)
-			return 0
-		}
 		if record.DiskTotal > 0 {
+			return float32(record.Disk) / float32(record.DiskTotal) * 100
+		}
+		if client, err := clients.GetClientByUUID(record.Client); err == nil && client.DiskTotal > 0 {
 			return float32(record.Disk) / float32(client.DiskTotal) * 100
 		}
 		return 0

@@ -16,8 +16,18 @@ import (
 	"github.com/komari-monitor/komari/web/api"
 )
 
+const maxBackupUploadBytes = 512 << 20 // 512 MiB
+
 // 只有一个备份恢复操作在进行
-var restoreMutex sync.Mutex
+var (
+	restoreMutex   sync.Mutex
+	restartTrigger func()
+)
+
+// SetRestartTrigger registers a graceful shutdown callback used after backup upload.
+func SetRestartTrigger(fn func()) {
+	restartTrigger = fn
+}
 
 // UploadBackup 用于接收上传的备份文件并将其内容恢复到原始位置
 func UploadBackup(c *gin.Context) {
@@ -27,6 +37,8 @@ func UploadBackup(c *gin.Context) {
 		return
 	}
 	defer restoreMutex.Unlock()
+
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBackupUploadBytes)
 
 	// 获取上传的文件
 	file, header, err := c.Request.FormFile("backup")
@@ -66,13 +78,18 @@ func UploadBackup(c *gin.Context) {
 	}
 	tempFile.Close() // 关闭文件以便后续操作
 
-	// 基础校验：检查是否包含标记文件
+	// 基础校验：检查是否包含标记文件且无路径遍历条目
 	if zr, err := zip.OpenReader(tempFilePath); err == nil {
 		hasMarkup := false
 		for _, f := range zr.File {
+			clean := filepath.Clean(filepath.FromSlash(f.Name))
+			if strings.HasPrefix(clean, "..") || filepath.IsAbs(clean) {
+				zr.Close()
+				api.RespondError(c, http.StatusBadRequest, "Invalid backup file: unsafe entry path")
+				return
+			}
 			if f.Name == "komari-backup-markup" {
 				hasMarkup = true
-				break
 			}
 		}
 		zr.Close()
@@ -81,7 +98,7 @@ func UploadBackup(c *gin.Context) {
 			return
 		}
 	} else {
-		api.RespondError(c, http.StatusInternalServerError, fmt.Sprintf("Error opening zip file: %v", err))
+		api.RespondError(c, http.StatusBadRequest, fmt.Sprintf("Error opening zip file: %v", err))
 		return
 	}
 
@@ -118,8 +135,12 @@ func UploadBackup(c *gin.Context) {
 	})
 
 	go func() {
-		log.Println("Backup uploaded, restarting service in 2 seconds to apply on startup...")
+		log.Println("Backup uploaded, triggering graceful restart in 2 seconds to apply on startup...")
 		time.Sleep(2 * time.Second)
+		if restartTrigger != nil {
+			restartTrigger()
+			return
+		}
 		os.Exit(0)
 	}()
 }

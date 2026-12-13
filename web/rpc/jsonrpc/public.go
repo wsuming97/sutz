@@ -154,8 +154,11 @@ func publicGetRecordsByUUID(ctx context.Context, req *rpc.JsonRpcRequest) (any, 
 		hours = "4"
 	}
 	hoursInt, err := strconv.Atoi(hours)
-	if err != nil {
+	if err != nil || hoursInt <= 0 {
 		return nil, rpc.MakeError(rpc.InvalidParams, "Invalid hours parameter", nil)
+	}
+	if hoursInt > 8760 {
+		hoursInt = 8760
 	}
 	validLoadTypes := map[string]bool{
 		"cpu": true, "ram": true, "swap": true,
@@ -208,10 +211,21 @@ func publicGetRecordsByUUID(ctx context.Context, req *rpc.JsonRpcRequest) (any, 
 	return response, nil
 }
 
-func publicGetPublicPingTasks(_ context.Context, _ *rpc.JsonRpcRequest) (any, *rpc.JsonRpcError) {
+func publicGetPublicPingTasks(ctx context.Context, _ *rpc.JsonRpcRequest) (any, *rpc.JsonRpcError) {
 	pingTasks, err := tasks.GetAllPingTasks()
 	if err != nil {
 		return nil, rpc.MakeError(rpc.InternalError, err.Error(), nil)
+	}
+	isLogin := isLoginFromCtx(ctx)
+	hiddenMap := map[string]bool{}
+	if !isLogin {
+		if allClients, err := clients.GetAllClientBasicInfo(); err == nil {
+			for _, c := range allClients {
+				if c.Hidden {
+					hiddenMap[c.UUID] = true
+				}
+			}
+		}
 	}
 	type publicPingTask struct {
 		Id        uint     `json:"id"`
@@ -223,10 +237,19 @@ func publicGetPublicPingTasks(_ context.Context, _ *rpc.JsonRpcRequest) (any, *r
 	}
 	out := make([]publicPingTask, len(pingTasks))
 	for i, task := range pingTasks {
+		visibleClients := task.Clients
+		if !isLogin && len(hiddenMap) > 0 {
+			visibleClients = make([]string, 0, len(task.Clients))
+			for _, u := range task.Clients {
+				if !hiddenMap[u] {
+					visibleClients = append(visibleClients, u)
+				}
+			}
+		}
 		out[i] = publicPingTask{
 			Id:        task.Id,
 			Name:      task.Name,
-			Clients:   task.Clients,
+			Clients:   visibleClients,
 			DefaultOn: task.DefaultOn,
 			Type:      task.Type,
 			Interval:  task.Interval,
@@ -337,8 +360,11 @@ func publicGetPingRecords(ctx context.Context, req *rpc.JsonRpcRequest) (any, *r
 		hours = "4"
 	}
 	hoursInt, err := strconv.Atoi(hours)
-	if err != nil {
+	if err != nil || hoursInt <= 0 {
 		hoursInt = 4
+	}
+	if hoursInt > 8760 {
+		hoursInt = 8760
 	}
 	endTime := time.Now()
 	startTime := endTime.Add(-time.Duration(hoursInt) * time.Hour)
@@ -443,7 +469,17 @@ func publicGetPingRecords(ctx context.Context, req *rpc.JsonRpcRequest) (any, *r
 				"max": maxLatency, "avg": avgLatency, "total": totalCount,
 			}
 			if params.UUID == "" && taskId != -1 {
-				taskInfo["clients"] = t.Clients
+				if !isLogin && len(hiddenMap) > 0 {
+					vis := make([]string, 0, len(t.Clients))
+					for _, u := range t.Clients {
+						if !hiddenMap[u] {
+							vis = append(vis, u)
+						}
+					}
+					taskInfo["clients"] = vis
+				} else {
+					taskInfo["clients"] = t.Clients
+				}
 			}
 			tasksList = append(tasksList, taskInfo)
 		}

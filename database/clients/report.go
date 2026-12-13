@@ -85,6 +85,29 @@ func ParseReport(data map[string]interface{}) (report v1.Report, err error) {
 
 // 检查数据防止异常数据导致数据库损坏
 func ReportVerify(report v1.Report) error {
+	checkFloat64 := func(name string, val float64) error {
+		if math.IsNaN(val) || math.IsInf(val, 0) {
+			return fmt.Errorf("%s must be a finite number", name)
+		}
+		if val > math.MaxFloat64-1 || val < -math.MaxFloat64+1 {
+			return fmt.Errorf("%s value exceeds float64 range: %g", name, val)
+		}
+		return nil
+	}
+
+	// [float64] 先拦截 NaN/Inf 再检范围
+	if err := checkFloat64("CPU.Usage", report.CPU.Usage); err != nil {
+		return err
+	}
+	if err := checkFloat64("Load.Load1", report.Load.Load1); err != nil {
+		return err
+	}
+	if report.GPU != nil {
+		if err := checkFloat64("GPU.AverageUsage", report.GPU.AverageUsage); err != nil {
+			return err
+		}
+	}
+
 	// 防止输入不合理范围
 	if report.CPU.Usage < 0 || report.CPU.Usage > 100 {
 		return fmt.Errorf("CPU.Usage must be between 0 and 100")
@@ -92,21 +115,6 @@ func ReportVerify(report v1.Report) error {
 
 	if report.Load.Load1 < 0 || report.Load.Load1 > 1000 {
 		return fmt.Errorf("Load.Load1 must be non-negative, got %.2f", report.Load.Load1)
-	}
-
-	checkFloat64 := func(name string, val float64) error {
-		if val > math.MaxFloat64-1 || val < -math.MaxFloat64+1 {
-			return fmt.Errorf("%s value exceeds float64 range: %g", name, val)
-		}
-		return nil
-	}
-
-	// [float64] 防止数据溢出
-	if err := checkFloat64("CPU.Usage", report.CPU.Usage); err != nil {
-		return err
-	}
-	if err := checkFloat64("Load.Load1", report.Load.Load1); err != nil {
-		return err
 	}
 
 	checkInt64 := func(name string, val int64) error {

@@ -2,6 +2,7 @@ package jsonrpc
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"io"
@@ -64,12 +65,18 @@ func CallFromGin(c *gin.Context, method string, params any) *rpc.JsonRpcResponse
 	return Dispatch(c.Request.Context(), meta, req)
 }
 
+const (
+	maxRPCPostBodyBytes = 2 << 20 // 2 MiB
+	maxRPCWSMessageBytes = 1 << 20 // 1 MiB
+)
+
 func serveWebSocket(c *gin.Context) {
 	_conn, err := api.UpgradeWebSocket(c)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "error": "Failed to upgrade to WebSocket." + err.Error()})
 		return
 	}
+	_conn.SetReadLimit(maxRPCWSMessageBytes)
 	conn := connection.NewSafeConn(_conn)
 	defer conn.Close()
 
@@ -91,14 +98,33 @@ func serveWebSocket(c *gin.Context) {
 			conn.WriteJSON(jerr.ResponseWithID(req.ID))
 			continue
 		}
+		// Re-check session validity on long-lived WS connections so expired sessions cannot persist as admin.
+		callMeta := *meta
+		if callMeta.SessionToken != "" && !callMeta.IsAPIKey {
+			if user, err := accounts.GetUserBySession(callMeta.SessionToken); err != nil {
+				callMeta.Permission = rpc.RoleGuest
+				callMeta.User = nil
+				callMeta.UserUUID = ""
+				callMeta.SessionToken = ""
+			} else {
+				callMeta.User = &user
+				callMeta.UserUUID = user.UUID
+			}
+		}
 		// 同步写：SafeConn 内部有锁，串行写避免响应乱序与并发竞态。
-		conn.WriteJSON(Dispatch(context.Background(), meta, &req))
+		conn.WriteJSON(Dispatch(context.Background(), &callMeta, &req))
 	}
 }
 
 func servePost(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxRPCPostBodyBytes)
 	body, err := io.ReadAll(c.Request.Body)
 	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			c.JSON(http.StatusRequestEntityTooLarge, rpc.ErrorResponse(nil, rpc.InvalidRequest, "request body too large", nil))
+			return
+		}
 		c.JSON(http.StatusBadRequest, rpc.ErrorResponse(nil, rpc.ParseError, "read body error", err.Error()))
 		return
 	}
@@ -122,24 +148,32 @@ func servePost(c *gin.Context) {
 	}
 }
 
+func isValidAdminAPIKey(apiKey string) bool {
+	if !strings.HasPrefix(apiKey, "Bearer ") {
+		return false
+	}
+	cfg, err := config.GetAs[string](config.ApiKeyKey, "")
+	if err != nil || len(cfg) < 12 {
+		return false
+	}
+	expected := "Bearer " + cfg
+	return subtle.ConstantTimeCompare([]byte(apiKey), []byte(expected)) == 1
+}
+
 // detectPermissionGroup 识别请求者权限分组 (guest/client/admin)。
 func detectPermissionGroup(c *gin.Context) string {
 	permissionGroup := rpc.RoleGuest
-	token := c.Query("Authorization")
-	if _, err := clients.GetClientUUIDByToken(token); err == nil {
-		permissionGroup = rpc.RoleClient
+	if token := c.Query("Authorization"); token != "" {
+		if _, err := clients.GetClientUUIDByToken(token); err == nil {
+			permissionGroup = rpc.RoleClient
+		}
 	}
 	if sessionToken, _ := c.Cookie("session_token"); sessionToken != "" {
 		if _, err := accounts.GetUserBySession(sessionToken); err == nil {
 			permissionGroup = rpc.RoleAdmin
 		}
 	}
-	apiKey := c.GetHeader("Authorization")
-	if len(apiKey) <= len("Bearer ") {
-		return permissionGroup
-	}
-	cfg, _ := config.GetAs[string](config.ApiKeyKey, "")
-	if len(cfg) > 8 && apiKey == "Bearer "+cfg {
+	if isValidAdminAPIKey(c.GetHeader("Authorization")) {
 		permissionGroup = rpc.RoleAdmin
 	}
 	return permissionGroup
@@ -148,9 +182,14 @@ func detectPermissionGroup(c *gin.Context) string {
 // buildContextMeta 从 gin.Context 构建 *rpc.ContextMeta。
 func buildContextMeta(c *gin.Context, permissionGroup string) *rpc.ContextMeta {
 	meta := &rpc.ContextMeta{Permission: permissionGroup}
+	if isValidAdminAPIKey(c.GetHeader("Authorization")) {
+		meta.IsAPIKey = true
+	} else if _, ok := c.Get("api_key"); ok {
+		meta.IsAPIKey = true
+	}
 	// 客户端 token：query Authorization 或 header Bearer。
 	token := c.Query("Authorization")
-	if token == "" {
+	if token == "" && !meta.IsAPIKey {
 		hAuth := c.GetHeader("Authorization")
 		if strings.HasPrefix(hAuth, "Bearer ") {
 			token = strings.TrimPrefix(hAuth, "Bearer ")
@@ -173,6 +212,7 @@ func buildContextMeta(c *gin.Context, permissionGroup string) *rpc.ContextMeta {
 	meta.RemoteIP = c.ClientIP()
 	meta.UserAgent = c.GetHeader("User-Agent")
 	meta.TempShareValid = hasTempShareAccess(c)
+	meta.TwoFACode = api.Extract2FACode(c)
 	return meta
 }
 
@@ -187,7 +227,7 @@ func hasTempShareAccess(c *gin.Context) bool {
 		return false
 	}
 	allowKey, err := config.GetAs[string]("tempory_share_token", "")
-	if err != nil || allowKey == "" || tempKey != allowKey {
+	if err != nil || allowKey == "" || subtle.ConstantTimeCompare([]byte(tempKey), []byte(allowKey)) != 1 {
 		return false
 	}
 	return expireAt >= time.Now().Unix()

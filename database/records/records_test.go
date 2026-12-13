@@ -3,6 +3,7 @@ package records
 import (
 	"encoding/csv"
 	"os"
+	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
@@ -56,11 +57,11 @@ func TestCompactRecord(t *testing.T) {
 		}
 	}
 
-	// 导出原始数据到 CSV
-	os.MkdirAll("../../data", 0755)
+	// 导出原始数据到隔离临时目录（不污染仓库 ../../data）
+	exportDir := t.TempDir()
 	var origRecs []models.Record
 	db.Order("time desc").Find(&origRecs)
-	fOrig, err := os.Create("../../data/original.csv")
+	fOrig, err := os.Create(filepath.Join(exportDir, "original.csv"))
 	assert.NoError(t, err)
 	defer fOrig.Close()
 	wOrig := csv.NewWriter(fOrig)
@@ -78,11 +79,13 @@ func TestCompactRecord(t *testing.T) {
 		})
 	}
 
-	// 运行压缩（迁移）逻辑
+	// 运行压缩（迁移）逻辑两次以验证幂等性（SM-B13a 回归验证）
+	err = migrateOldRecordsAt(db, now)
+	assert.NoError(t, err)
 	err = migrateOldRecordsAt(db, now)
 	assert.NoError(t, err)
 
-	// 验证 long-term 表中的聚合记录数
+	// 验证 long-term 表中的聚合记录数（二次运行不得重复插行）
 	var longCount int64
 	assert.NoError(t, db.Table("records_long_term").Count(&longCount).Error)
 	assert.Equal(t, int64(len(expectedGroups)), longCount)
@@ -92,10 +95,10 @@ func TestCompactRecord(t *testing.T) {
 	assert.NoError(t, db.Table("records").Count(&remainCount).Error)
 	assert.Equal(t, int64(expectedRawRemain), remainCount)
 
-	// 导出压缩后的数据到 CSV
+	// 导出压缩后的数据到隔离临时目录
 	var compRecs []models.Record
 	db.Table("records_long_term").Order("time desc").Find(&compRecs)
-	fComp, err := os.Create("../../data/compressed.csv")
+	fComp, err := os.Create(filepath.Join(exportDir, "compressed.csv"))
 	assert.NoError(t, err)
 	defer fComp.Close()
 	wComp := csv.NewWriter(fComp)
@@ -114,14 +117,14 @@ func TestCompactRecord(t *testing.T) {
 	}
 
 	db.Table("records").Order("time desc").Find(&compRecs)
-	fComp, err = os.Create("../../data/compressed_records.csv")
+	fComp2, err := os.Create(filepath.Join(exportDir, "compressed_records.csv"))
 	assert.NoError(t, err)
-	defer fComp.Close()
-	wComp = csv.NewWriter(fComp)
-	defer wComp.Flush()
-	wComp.Write([]string{"Client", "Time", "Cpu", "Gpu", "Load", "Temp", "Ram"})
+	defer fComp2.Close()
+	wComp2 := csv.NewWriter(fComp2)
+	defer wComp2.Flush()
+	wComp2.Write([]string{"Client", "Time", "Cpu", "Gpu", "Load", "Temp", "Ram"})
 	for _, r := range compRecs {
-		wComp.Write([]string{
+		wComp2.Write([]string{
 			r.Client,
 			r.Time.ToTime().Format(time.RFC3339),
 			strconv.FormatFloat(float64(r.Cpu), 'f', -1, 32),

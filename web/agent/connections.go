@@ -21,10 +21,18 @@ var (
 	mu = sync.RWMutex{}
 )
 
+// GetConnectedClient performs an O(1) RLock single-key lookup without copying the entire map.
+func GetConnectedClient(uuid string) (*connection.SafeConn, bool) {
+	mu.RLock()
+	conn, ok := connectedClients[uuid]
+	mu.RUnlock()
+	return conn, ok
+}
+
 func GetConnectedClients() map[string]*connection.SafeConn {
 	mu.RLock()
 	defer mu.RUnlock()
-	clientsCopy := make(map[string]*connection.SafeConn)
+	clientsCopy := make(map[string]*connection.SafeConn, len(connectedClients))
 	for k, v := range connectedClients {
 		clientsCopy[k] = v
 	}

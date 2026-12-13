@@ -17,8 +17,10 @@ func ParseRequest(data []byte) (*JsonRpcRequest, *JsonRpcError) {
 	return requests[0], nil
 }
 
+const MaxBatchRequests = 50
+
 // ParseRequests 解析单个或批量 JSON-RPC 请求。返回请求切片与错误（解析层面），
-// 若是批量空数组则返回 InvalidRequest 错误（协议要求）。
+// 若是批量空数组或超过 MaxBatchRequests 则返回 InvalidRequest 错误。
 func ParseRequests(data []byte) ([]*JsonRpcRequest, *JsonRpcError) {
 	data = bytes.TrimSpace(data)
 	if len(data) == 0 {
@@ -42,6 +44,9 @@ func ParseRequests(data []byte) ([]*JsonRpcRequest, *JsonRpcError) {
 		}
 		if len(arr) == 0 {
 			return nil, &JsonRpcError{Code: InvalidRequest, Message: "empty batch"}
+		}
+		if len(arr) > MaxBatchRequests {
+			return nil, &JsonRpcError{Code: InvalidRequest, Message: "batch size exceeds maximum limit"}
 		}
 		res := make([]*JsonRpcRequest, 0, len(arr))
 		for i := range arr {

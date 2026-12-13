@@ -32,6 +32,10 @@ type ContextMeta struct {
 	UserAgent string
 	// TempShareValid 临时分享访问许可是否有效（基于 temp_key cookie 校验，由传输层填充）
 	TempShareValid bool
+	// TwoFACode 请求携带的 2FA 验证码（来自 Header/Query/Body，供敏感 RPC 方法校验）
+	TwoFACode string
+	// IsAPIKey 当前调用是否通过系统 API Key 认证
+	IsAPIKey bool
 }
 
 // 私有类型做 key，避免外部冲突

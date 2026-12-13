@@ -22,8 +22,22 @@ func (q *QQ) GetConfiguration() factory.Configuration {
 	return &q.Addition
 }
 
+var qqHTTPClient = &http.Client{Timeout: 10 * time.Second}
+
+func appendStateToRedirectURI(redirectURI, state string) string {
+	u, err := url.Parse(redirectURI)
+	if err != nil {
+		return redirectURI
+	}
+	q := u.Query()
+	q.Set("state", state)
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
 func (q *QQ) GetAuthorizationURL(redirectURI string) (string, string) {
 	state := utils.GenerateRandomString(16)
+	callbackWithState := appendStateToRedirectURI(redirectURI, state)
 
 	// 构建请求QQ聚合登录平台的URL
 	requestURL := fmt.Sprintf(
@@ -32,19 +46,18 @@ func (q *QQ) GetAuthorizationURL(redirectURI string) (string, string) {
 		url.QueryEscape(q.Addition.AppId),
 		url.QueryEscape(q.Addition.AppKey),
 		url.QueryEscape(q.Addition.LoginType),
-		url.QueryEscape(redirectURI),
+		url.QueryEscape(callbackWithState),
 	)
 
 	// 向聚合登录平台发送请求
-	resp, err := http.Get(requestURL)
+	resp, err := qqHTTPClient.Get(requestURL)
 	if err != nil {
-		// 如果请求失败，返回错误信息
 		return "", state
 	}
 	defer resp.Body.Close()
 
-	// 读取响应内容
-	body, err := io.ReadAll(resp.Body)
+	// 读取响应内容（限制 1 MiB）
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return "", state
 	}
@@ -82,16 +95,17 @@ func (q *QQ) OnCallback(ctx *gin.Context, state string, query map[string]string,
 		loginType = q.Addition.LoginType
 	}
 
-	// 验证state防止CSRF攻击
+	// 验证state防止CSRF攻击（一次性消费）
 	if q.stateCache == nil {
 		return factory.OidcCallback{}, fmt.Errorf("state cache not initialized")
-	}
-	if _, ok := q.stateCache.Get(state); !ok {
-		return factory.OidcCallback{}, fmt.Errorf("invalid state")
 	}
 	if state == "" {
 		return factory.OidcCallback{}, fmt.Errorf("invalid state")
 	}
+	if _, ok := q.stateCache.Get(state); !ok {
+		return factory.OidcCallback{}, fmt.Errorf("invalid state")
+	}
+	q.stateCache.Delete(state)
 
 	// 检查是否提供了Authorization Code
 	if code == "" {
@@ -99,7 +113,6 @@ func (q *QQ) OnCallback(ctx *gin.Context, state string, query map[string]string,
 	}
 
 	// 通过Authorization Code获取用户信息
-	// 根据文档，请求URL应为: {AggregationURL}/connect.php?act=callback&appid={appid}&appkey={appkey}&type={登录方式}&code={code}
 	callbackURL := fmt.Sprintf(
 		"%s/connect.php?act=callback&appid=%s&appkey=%s&type=%s&code=%s",
 		q.Addition.AggregationURL,
@@ -109,9 +122,9 @@ func (q *QQ) OnCallback(ctx *gin.Context, state string, query map[string]string,
 		url.QueryEscape(code),
 	)
 
-	resp, err := http.Get(callbackURL)
+	resp, err := qqHTTPClient.Get(callbackURL)
 	if err != nil {
-		return factory.OidcCallback{}, fmt.Errorf("failed to get user info: %v", err)
+		return factory.OidcCallback{}, fmt.Errorf("failed to get user info: %s", utils.DataMasking(err.Error(), []string{q.Addition.AppKey, q.Addition.AppId}))
 	}
 	defer resp.Body.Close()
 
@@ -120,8 +133,8 @@ func (q *QQ) OnCallback(ctx *gin.Context, state string, query map[string]string,
 		return factory.OidcCallback{}, fmt.Errorf("HTTP request failed with status code: %d", resp.StatusCode)
 	}
 
-	// 读取响应
-	body, err := io.ReadAll(resp.Body)
+	// 读取响应（限制 1 MiB）
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return factory.OidcCallback{}, fmt.Errorf("failed to read response: %v", err)
 	}

@@ -52,7 +52,7 @@ func GetGPURecordsByClientAndTime(uuid string, start, end time.Time) ([]models.G
 		if recentStart.Before(fourHoursAgo) {
 			recentStart = fourHoursAgo
 		}
-		err := db.Where("client = ? AND time >= ? AND time <= ?", uuid, recentStart, end).
+		err := db.Where("client = ? AND time >= ? AND time <= ?", uuid, models.FromTime(recentStart), models.FromTime(end)).
 			Order("time ASC, device_index ASC").Find(&recentRecords).Error
 		if err != nil {
 			log.Printf("Error fetching recent GPU records for client %s between %s and %s: %v", uuid, recentStart, end, err)
@@ -61,16 +61,16 @@ func GetGPURecordsByClientAndTime(uuid string, start, end time.Time) ([]models.G
 	}
 
 	var longTermRecords []models.GPURecord
-	err := db.Table("gpu_records_long_term").Where("client = ? AND time >= ? AND time <= ?", uuid, start, end).
+	err := db.Table("gpu_records_long_term").Where("client = ? AND time >= ? AND time <= ?", uuid, models.FromTime(start), models.FromTime(end)).
 		Order("time ASC, device_index ASC").Find(&longTermRecords).Error
 	if err != nil {
 		log.Printf("Error fetching long-term GPU records for client %s between %s and %s: %v", uuid, start, end, err)
 		return recentRecords, nil
 	}
 
-	// 合并结果 - 不再需要类型转换
-	records = append(records, recentRecords...)
+	// 按时间升序拼接：历史长期表在前，近期表在后
 	records = append(records, longTermRecords...)
+	records = append(records, recentRecords...)
 
 	return records, nil
 }
@@ -83,10 +83,11 @@ func GetLatestRecord(uuid string) (Record []models.Record, err error) {
 
 func DeleteRecordBefore(before time.Time) error {
 	db := dbcore.GetDBInstance()
-	db.Table("records_long_term").Where("time < ?", before).Delete(&models.Record{})
-	db.Table("gpu_records_long_term").Where("time < ?", before).Delete(&models.GPURecord{})
-	db.Where("time < ?", before).Delete(&models.GPURecord{})
-	return db.Where("time < ?", before).Delete(&models.Record{}).Error
+	beforeLT := models.FromTime(before)
+	db.Table("records_long_term").Where("time < ?", beforeLT).Delete(&models.Record{})
+	db.Table("gpu_records_long_term").Where("time < ?", beforeLT).Delete(&models.GPURecord{})
+	db.Where("time < ?", beforeLT).Delete(&models.GPURecord{})
+	return db.Where("time < ?", beforeLT).Delete(&models.Record{}).Error
 }
 
 func GetRecordsByClientAndTime(uuid string, start, end time.Time) ([]models.Record, error) {
@@ -101,7 +102,7 @@ func GetRecordsByClientAndTime(uuid string, start, end time.Time) ([]models.Reco
 		if recentStart.Before(fourHoursAgo) {
 			recentStart = fourHoursAgo
 		}
-		err := db.Where("client = ? AND time >= ? AND time <= ?", uuid, recentStart, end).Order("time ASC").Find(&recentRecords).Error
+		err := db.Where("client = ? AND time >= ? AND time <= ?", uuid, models.FromTime(recentStart), models.FromTime(end)).Order("time ASC").Find(&recentRecords).Error
 		if err != nil {
 			log.Printf("Error fetching recent records for client %s between %s and %s: %v", uuid, recentStart, end, err)
 			return nil, err
@@ -109,7 +110,7 @@ func GetRecordsByClientAndTime(uuid string, start, end time.Time) ([]models.Reco
 	}
 
 	var long_term []models.Record
-	err := db.Table("records_long_term").Where("client = ? AND time >= ? AND time <= ?", uuid, start, end).Order("time ASC").Find(&long_term).Error
+	err := db.Table("records_long_term").Where("client = ? AND time >= ? AND time <= ?", uuid, models.FromTime(start), models.FromTime(end)).Order("time ASC").Find(&long_term).Error
 	if err != nil {
 		log.Printf("Error fetching long-term records for client %s between %s and %s: %v", uuid, start, end, err)
 		return recentRecords, nil
@@ -133,11 +134,13 @@ func GetRecordsByClientAndTime(uuid string, start, end time.Time) ([]models.Reco
 	for _, rec := range grouped {
 		groupedList = append(groupedList, rec)
 	}
-	sort.Slice(groupedList, func(i, j int) bool {
-		return groupedList[i].Time.ToTime().Before(groupedList[j].Time.ToTime())
-	})
-	records = append(records, groupedList...)
+	// 按时间升序合并：长期历史在前，近期分桶在后，再按时间升序归并
+	records = make([]models.Record, 0, len(long_term)+len(groupedList))
 	records = append(records, long_term...)
+	records = append(records, groupedList...)
+	sort.Slice(records, func(i, j int) bool {
+		return records[i].Time.ToTime().Before(records[j].Time.ToTime())
+	})
 	return records, nil
 }
 
@@ -155,8 +158,10 @@ func GetAllRecords() ([]models.Record, error) {
 		log.Printf("Error fetching long-term records: %v", err)
 		return records, nil
 	}
-	records = append(records, long_term...)
-	return records, nil
+	merged := make([]models.Record, 0, len(long_term)+len(records))
+	merged = append(merged, long_term...)
+	merged = append(merged, records...)
+	return merged, nil
 }
 
 // 压缩数据库
@@ -194,7 +199,7 @@ func migrateOldRecordsAt(db *gorm.DB, now time.Time) error {
 
 	// 查询 records 表中超过 4 小时的记录
 	var records []models.Record
-	if err := db.Table("records").Where("time < ?", cutoff).Find(&records).Error; err != nil {
+	if err := db.Table("records").Where("time < ?", models.FromTime(cutoff)).Find(&records).Error; err != nil {
 		return err
 	}
 
@@ -334,15 +339,16 @@ func migrateOldRecordsAt(db *gorm.DB, now time.Time) error {
 			}
 			// 取高位
 			high_percentile := 0.7
-			// 检查 records_long_term 表中是否已存在相同的记录
+			// 检查 records_long_term 表中是否已存在相同的记录（使用 LocalTime 确保格式一致）
+			slotLT := models.FromTime(timeSlot)
 			var existingCount int64
-			if err := tx.Table("records_long_term").Where("client = ? AND time = ?", clientUUID, timeSlot).Count(&existingCount).Error; err != nil {
+			if err := tx.Table("records_long_term").Where("client = ? AND time = ?", clientUUID, slotLT).Count(&existingCount).Error; err != nil {
 				return err
 			}
 
 			newRec := models.Record{
 				Client:         clientUUID,
-				Time:           models.FromTime(timeSlot),
+				Time:           slotLT,
 				Cpu:            float32(getPercentile(cpuFloats, high_percentile)),
 				Gpu:            float32(getPercentile(gpuFloats, high_percentile)),
 				Load:           float32(getPercentile(loadFloats, high_percentile)),
@@ -362,12 +368,11 @@ func migrateOldRecordsAt(db *gorm.DB, now time.Time) error {
 				Process:        getInt32Percentile(data.Process, high_percentile),
 				Connections:    getInt32Percentile(data.Connections, high_percentile),
 				ConnectionsUdp: getInt32Percentile(data.ConnectionsUdp, high_percentile),
-				//Uptime:         getIntPercentile(data.Uptime, high_percentile),
 			}
 
 			// 如果记录已存在则更新，否则创建新记录
 			if existingCount > 0 {
-				if err := tx.Table("records_long_term").Where("client = ? AND time = ?", clientUUID, timeSlot).Updates(&newRec).Error; err != nil {
+				if err := tx.Table("records_long_term").Where("client = ? AND time = ?", clientUUID, slotLT).Updates(&newRec).Error; err != nil {
 					return err
 				}
 			} else {
@@ -378,7 +383,7 @@ func migrateOldRecordsAt(db *gorm.DB, now time.Time) error {
 		}
 
 		// 删除 records 表中的旧数据
-		if err := tx.Table("records").Where("time < ?", cutoff.Add(-1*time.Hour)).Delete(&models.Record{}).Error; err != nil {
+		if err := tx.Table("records").Where("time < ?", models.FromTime(cutoff.Add(-1*time.Hour))).Delete(&models.Record{}).Error; err != nil {
 			return err
 		}
 
@@ -470,7 +475,7 @@ func migrateGPURecords(db *gorm.DB) error {
 
 	// 查询超过4小时的GPU记录
 	var gpuRecords []models.GPURecord
-	if err := db.Where("time < ?", cutoff).Find(&gpuRecords).Error; err != nil {
+	if err := db.Where("time < ?", models.FromTime(cutoff)).Find(&gpuRecords).Error; err != nil {
 		return err
 	}
 
@@ -567,17 +572,18 @@ func migrateGPURecords(db *gorm.DB) error {
 
 	return db.Transaction(func(tx *gorm.DB) error {
 		for key, data := range groupedGPUs {
-			// 检查是否已存在记录
+			slotLT := models.FromTime(key.TimeSlot)
+			// 检查是否已存在记录（使用 LocalTime 确保格式一致）
 			var existingCount int64
 			if err := tx.Table("gpu_records_long_term").Where("client = ? AND device_index = ? AND time = ?",
-				key.Client, key.DeviceIndex, key.TimeSlot).Count(&existingCount).Error; err != nil {
+				key.Client, key.DeviceIndex, slotLT).Count(&existingCount).Error; err != nil {
 				return err
 			}
 
 			compressedGPU := models.GPURecord{
 				Client:      key.Client,
 				DeviceIndex: key.DeviceIndex,
-				Time:        models.FromTime(key.TimeSlot),
+				Time:        slotLT,
 				DeviceName:  key.DeviceName,
 				MemTotal:    getIntPercentile(data.MemTotal, high_percentile),
 				MemUsed:     getIntPercentile(data.MemUsed, high_percentile),
@@ -588,7 +594,7 @@ func migrateGPURecords(db *gorm.DB) error {
 			if existingCount > 0 {
 				// 更新已存在记录
 				if err := tx.Table("gpu_records_long_term").Where("client = ? AND device_index = ? AND time = ?",
-					key.Client, key.DeviceIndex, key.TimeSlot).Updates(&compressedGPU).Error; err != nil {
+					key.Client, key.DeviceIndex, slotLT).Updates(&compressedGPU).Error; err != nil {
 					return err
 				}
 			} else {
@@ -600,7 +606,7 @@ func migrateGPURecords(db *gorm.DB) error {
 		}
 
 		// 删除已压缩的原始GPU数据
-		if err := tx.Where("time < ?", cutoff.Add(-1*time.Hour)).Delete(&models.GPURecord{}).Error; err != nil {
+		if err := tx.Where("time < ?", models.FromTime(cutoff.Add(-1*time.Hour))).Delete(&models.GPURecord{}).Error; err != nil {
 			return err
 		}
 

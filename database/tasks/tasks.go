@@ -95,5 +95,5 @@ func SaveTaskResult(taskId, clientId, result string, exitCode int, timestamp mod
 }
 
 func ClearTaskResultsByTimeBefore(before time.Time) error {
-	return dbcore.GetDBInstance().Where("created_at < ?", before.Format(time.RFC3339)).Delete(&models.TaskResult{}).Error
+	return dbcore.GetDBInstance().Where("created_at < ?", models.FromTime(before)).Delete(&models.TaskResult{}).Error
 }

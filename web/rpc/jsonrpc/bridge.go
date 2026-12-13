@@ -76,10 +76,16 @@ func Bind(method string, opts ...BindOption) gin.HandlerFunc {
 // assembleParams 从 body + path + query 装配 RPC 参数。
 // body 为 JSON 对象时与 path/query 合并为一个对象；body 为数组（且无 path/query）时直接透传数组。
 // 返回 ok=false 表示请求体存在但无法解析为合法 JSON（畸形 body）。
+const maxBridgeBodyBytes = 2 << 20 // 2 MiB
+
 func assembleParams(c *gin.Context, cfg *bindConfig) (any, bool) {
 	var bodyVal any
 	if c.Request.Body != nil {
-		if raw, err := io.ReadAll(c.Request.Body); err == nil && len(raw) > 0 {
+		raw, err := io.ReadAll(io.LimitReader(c.Request.Body, maxBridgeBodyBytes+1))
+		if err != nil || len(raw) > maxBridgeBodyBytes {
+			return nil, false
+		}
+		if len(raw) > 0 {
 			if err := json.Unmarshal(raw, &bodyVal); err != nil {
 				return nil, false
 			}

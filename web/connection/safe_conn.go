@@ -21,15 +21,19 @@ func NewSafeConn(conn *websocket.Conn) *SafeConn {
 	}
 }
 
+const defaultWSWriteWait = 10 * time.Second
+
 func (sc *SafeConn) WriteMessage(messageType int, data []byte) error {
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
+	_ = sc.conn.SetWriteDeadline(time.Now().Add(defaultWSWriteWait))
 	return sc.conn.WriteMessage(messageType, data)
 }
 
 func (sc *SafeConn) WriteJSON(v interface{}) error {
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
+	_ = sc.conn.SetWriteDeadline(time.Now().Add(defaultWSWriteWait))
 	return sc.conn.WriteJSON(v)
 }
 

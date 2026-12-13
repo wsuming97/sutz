@@ -140,12 +140,62 @@ func adminRemoveCloudflaredToken(ctx context.Context, _ *rpc.JsonRpcRequest) (an
 	return cloudflared.Status(), nil
 }
 
+func enforceSensitive2FAForRPC(ctx context.Context, paramCode string) *rpc.JsonRpcError {
+	meta := rpc.MetaFromContext(ctx)
+	if meta == nil {
+		return rpc.MakeError(rpc.PermissionDenied, "Unauthorized", nil)
+	}
+	if meta.IsAPIKey {
+		return nil
+	}
+	var user models.User
+	if meta.User != nil {
+		user = *meta.User
+	} else if meta.UserUUID != "" {
+		u, err := accounts.GetUserByUUID(meta.UserUUID)
+		if err != nil {
+			return rpc.MakeError(rpc.PermissionDenied, "Failed to verify user 2FA status", nil)
+		}
+		user = u
+	} else {
+		return nil
+	}
+	if user.TwoFactor == "" {
+		return nil
+	}
+	code := strings.TrimSpace(paramCode)
+	if code == "" {
+		code = strings.TrimSpace(meta.TwoFACode)
+	}
+	if code == "" {
+		return rpc.MakeError(rpc.PermissionDenied, "2FA code is required", nil)
+	}
+	valid, err := accounts.Verify2Fa(user.UUID, code)
+	if err != nil || !valid {
+		return rpc.MakeError(rpc.PermissionDenied, "Invalid 2FA code", nil)
+	}
+	return nil
+}
+
 func adminExec(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc.JsonRpcError) {
 	var params struct {
-		Command string   `json:"command"`
-		Clients []string `json:"clients"`
+		Command   string   `json:"command"`
+		Clients   []string `json:"clients"`
+		TwoFACode string   `json:"2fa_code"`
+		Code      string   `json:"code"`
+		OTP       string   `json:"otp"`
 	}
 	req.BindParams(&params)
+	twoFACode := params.TwoFACode
+	if twoFACode == "" {
+		twoFACode = params.Code
+	}
+	if twoFACode == "" {
+		twoFACode = params.OTP
+	}
+	if err := enforceSensitive2FAForRPC(ctx, twoFACode); err != nil {
+		return nil, err
+	}
 	if strings.TrimSpace(params.Command) == "" {
 		return nil, rpc.MakeError(rpc.InvalidParams, "Command cannot be empty", nil)
 	}
@@ -155,7 +205,7 @@ func adminExec(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc.JsonRpcE
 
 	var onlineClients, queuedClients, offlineClients []string
 	for _, uuid := range params.Clients {
-		if client := agent_runtime.GetConnectedClients()[uuid]; client != nil {
+		if client, ok := agent_runtime.GetConnectedClient(uuid); ok && client != nil {
 			onlineClients = append(onlineClients, uuid)
 		} else if agent_runtime.IsAgentOnline(uuid) {
 			queuedClients = append(queuedClients, uuid)
@@ -182,8 +232,8 @@ func adminExec(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc.JsonRpcE
 		if agent_runtime.IsV2Client(uuid) {
 			payload, _ = json.Marshal(v2.Request{JSONRPC: v2.Version, Method: v2.MethodAgentExec, Params: v2.ExecParams{TaskID: taskId, Command: params.Command}})
 		}
-		client := agent_runtime.GetConnectedClients()[uuid]
-		if client == nil {
+		client, ok := agent_runtime.GetConnectedClient(uuid)
+		if !ok || client == nil {
 			return nil, rpc.MakeError(rpc.InvalidParams, "Client connection is null: "+uuid, nil)
 		}
 		if err := client.WriteMessage(websocket.TextMessage, payload); err != nil {

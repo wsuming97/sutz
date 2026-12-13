@@ -33,26 +33,28 @@ func (g *Github) GetAuthorizationURL(_ string) (string, string) {
 		url.QueryEscape(g.Addition.ClientId),
 		url.QueryEscape(state),
 	)
-	g.stateCache.Set(state, true, cache.NoExpiration)
+	g.stateCache.Set(state, true, cache.DefaultExpiration)
 	return authURL, state
 }
+
+var githubHTTPClient = &http.Client{Timeout: 10 * time.Second}
+
 func (g *Github) OnCallback(ctx *gin.Context, state string, query map[string]string, _ string) (factory.OidcCallback, error) {
 	code := query["code"]
 
-	// 验证state防止CSRF攻击
-	// state, _ := c.Cookie("oauth_state")
+	// 验证state防止CSRF攻击（一次性消费）
 	if g.stateCache == nil {
 		return factory.OidcCallback{}, fmt.Errorf("state cache not initialized")
-	}
-	if _, ok := g.stateCache.Get(state); !ok {
-		return factory.OidcCallback{}, fmt.Errorf("invalid state")
 	}
 	if state == "" {
 		return factory.OidcCallback{}, fmt.Errorf("invalid state")
 	}
+	if _, ok := g.stateCache.Get(state); !ok {
+		return factory.OidcCallback{}, fmt.Errorf("invalid state")
+	}
+	g.stateCache.Delete(state)
 
 	// 获取code
-	//code := c.Query("code")
 	if code == "" {
 		return factory.OidcCallback{}, fmt.Errorf("no code provided")
 	}
@@ -65,15 +67,21 @@ func (g *Github) OnCallback(ctx *gin.Context, state string, query map[string]str
 		"code":          {code},
 	}
 
-	req, _ := http.NewRequest("POST", tokenURL, nil)
+	req, err := http.NewRequest("POST", tokenURL, nil)
+	if err != nil {
+		return factory.OidcCallback{}, fmt.Errorf("failed to build token request")
+	}
 	req.URL.RawQuery = data.Encode()
 	req.Header.Set("Accept", "application/json")
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := githubHTTPClient.Do(req)
 	if err != nil {
 		return factory.OidcCallback{}, fmt.Errorf("failed to get access token: %s", utils.DataMasking(err.Error(), []string{g.Addition.ClientSecret, g.Addition.ClientId}))
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return factory.OidcCallback{}, fmt.Errorf("token endpoint returned status %d", resp.StatusCode)
+	}
 
 	var tokenResp struct {
 		AccessToken string `json:"access_token"`
@@ -84,21 +92,33 @@ func (g *Github) OnCallback(ctx *gin.Context, state string, query map[string]str
 	if err := json.NewDecoder(resp.Body).Decode(&tokenResp); err != nil {
 		return factory.OidcCallback{}, fmt.Errorf("failed to parse access token response: %s", utils.DataMasking(err.Error(), []string{g.Addition.ClientSecret, g.Addition.ClientId}))
 	}
+	if tokenResp.AccessToken == "" {
+		return factory.OidcCallback{}, fmt.Errorf("empty access token returned")
+	}
 
 	// 获取用户信息
-	userReq, _ := http.NewRequest("GET", "https://api.github.com/user", nil)
+	userReq, err := http.NewRequest("GET", "https://api.github.com/user", nil)
+	if err != nil {
+		return factory.OidcCallback{}, fmt.Errorf("failed to build user info request")
+	}
 	userReq.Header.Set("Authorization", "Bearer "+tokenResp.AccessToken)
 	userReq.Header.Set("Accept", "application/json")
 
-	userResp, err := http.DefaultClient.Do(userReq)
+	userResp, err := githubHTTPClient.Do(userReq)
 	if err != nil {
 		return factory.OidcCallback{}, fmt.Errorf("failed to get user info: %v", err)
 	}
 	defer userResp.Body.Close()
+	if userResp.StatusCode != http.StatusOK {
+		return factory.OidcCallback{}, fmt.Errorf("user info endpoint returned status %d", userResp.StatusCode)
+	}
 
 	var githubUser GitHubUser
 	if err := json.NewDecoder(userResp.Body).Decode(&githubUser); err != nil {
 		return factory.OidcCallback{}, fmt.Errorf("failed to parse user info response: %v", err)
+	}
+	if githubUser.ID <= 0 {
+		return factory.OidcCallback{}, fmt.Errorf("invalid github user id")
 	}
 
 	return factory.OidcCallback{UserId: fmt.Sprintf("%d", githubUser.ID)}, nil

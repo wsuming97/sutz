@@ -7,6 +7,27 @@ import (
 	"github.com/komari-monitor/komari/pkg/rpc"
 )
 
+// privateSiteGuestAllowedMethods are read-only metadata methods required by the
+// login page and initial SetupWizard even when private_site=true.
+var privateSiteGuestAllowedMethods = map[string]struct{}{
+	"public:getPublicSettings": {},
+	"public:getMe":             {},
+	"public:getVersion":        {},
+	"common:getPublicInfo":     {},
+	"common:getMe":             {},
+	"common:getVersion":        {},
+}
+
+// IsAllowedOnPrivateSite reports whether a guest request with meta is permitted
+// when private_site=true.
+func IsAllowedOnPrivateSite(meta *rpc.ContextMeta, method string) bool {
+	if meta != nil && meta.TempShareValid {
+		return true
+	}
+	_, ok := privateSiteGuestAllowedMethods[method]
+	return ok
+}
+
 // Dispatch 是所有传输入口的统一分发点：私有站点检查 → 权限校验 → 执行方法。
 // ctx 携带可选的取消/超时；meta 为调用者身份元数据（其中 Permission 为权限分组）。
 // 始终返回完整的 JsonRpcResponse（包含错误）。
@@ -22,10 +43,12 @@ func Dispatch(ctx context.Context, meta *rpc.ContextMeta, req *rpc.JsonRpcReques
 		group = rpc.RoleGuest
 	}
 
-	// 私有站点：未登录访客一律拒绝。
+	// 私有站点：未登录访客仅放行登录/初始化所需元数据方法及有效 temp_key 临时分享。
 	if group == rpc.RoleGuest {
 		if privateSite, _ := config.GetAs[bool](config.PrivateSiteKey); privateSite {
-			return rpc.ErrorResponse(req.ID, rpc.PermissionDenied, "Private site enabled, please login first", nil)
+			if !IsAllowedOnPrivateSite(meta, req.Method) {
+				return rpc.ErrorResponse(req.ID, rpc.PermissionDenied, "Private site enabled, please login first", nil)
+			}
 		}
 	}
 
