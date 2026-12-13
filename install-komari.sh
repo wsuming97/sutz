@@ -306,7 +306,8 @@ upgrade_komari() {
 
     local arch
     arch="$(detect_arch)"
-    local backup_file="${BINARY_PATH}.backup.$(date +%Y%m%d_%H%M%S)"
+    local backup_file
+    backup_file="${BINARY_PATH}.backup.$(date +%Y%m%d_%H%M%S)"
 
     log_step "停止 Komari 服务..."
     systemctl stop "${SERVICE_NAME}.service"
