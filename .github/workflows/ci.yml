@@ -125,7 +125,7 @@ jobs:
           set -euo pipefail
           DATA_DIR="$(mktemp -d)"
           WORK="$(mktemp -d)"
-          trap 'docker rm -f komari-smoke >/dev/null 2>&1 || true; rm -rf -- "$DATA_DIR" "$WORK"' EXIT
+          trap 'docker rm -f komari-smoke >/dev/null 2>&1 || true; sudo rm -rf -- "$DATA_DIR"; rm -rf -- "$WORK"' EXIT
           chmod 777 "$DATA_DIR"
 
           docker run -d --name komari-smoke -p 25774:25774 \
