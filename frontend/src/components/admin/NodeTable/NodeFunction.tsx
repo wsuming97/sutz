@@ -3,7 +3,7 @@ import { z } from "zod";
 import { schema } from "@/components/admin/NodeTable/schema/node";
 import { DataTableRefreshContext } from "@/components/admin/NodeTable/schema/DataTableRefreshContext";
 import { Trash2, Copy, Download, DollarSign } from "lucide-react";
-import { t } from "i18next";
+import { useTranslation } from "react-i18next";
 import type { Row } from "@tanstack/react-table";
 import { EditDialog } from "./NodeEditDialog";
 import {
@@ -18,11 +18,19 @@ import {
 } from "@radix-ui/themes";
 import { toast } from "sonner";
 import { copyToClipboard as performCopy } from "@/utils/copyHelper";
+import { fromLocalDateTimeInputValue, toLocalDateTimeInputValue } from "@/utils/dateHelper";
+import { quotePosixArg, quotePowerShellArg } from "@/utils/securityHelper";
 
-async function removeClient(uuid: string) {
-  await fetch(`/api/admin/client/${uuid}/remove`, {
+export { quotePosixArg, quotePowerShellArg };
+
+async function removeClient(uuid: string): Promise<void> {
+  const res = await fetch(`/api/admin/client/${encodeURIComponent(uuid)}/remove`, {
     method: "POST",
   });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data?.message || `HTTP ${res.status}`);
+  }
 }
 
 type InstallOptions = {
@@ -37,8 +45,10 @@ type InstallOptions = {
 type Platform = "linux" | "windows" | "macos";
 
 export function ActionsCell({ row }: { row: Row<z.infer<typeof schema>> }) {
+  const { t } = useTranslation();
   const refreshTable = React.useContext(DataTableRefreshContext);
   const [removing, setRemoving] = React.useState(false);
+  const [deleteOpen, setDeleteOpen] = React.useState(false);
   const [selectedPlatform, setSelectedPlatform] =
     React.useState<Platform>("linux");
   const [installOptions, setInstallOptions] = React.useState<InstallOptions>({
@@ -51,10 +61,9 @@ export function ActionsCell({ row }: { row: Row<z.infer<typeof schema>> }) {
   });
 
   const generateCommand = () => {
-    const host = window.location.origin;
-    const token = row.original.token;
-    let args = ["-e", host, "-t", token];
-    // 根据安装选项生成参数
+    const host = typeof window !== "undefined" ? window.location.origin : "";
+    const token = String(row.original.token ?? "");
+    const args: string[] = ["-e", host, "-t", token];
     if (installOptions.disableWebSsh) {
       args.push("--disable-web-ssh");
     }
@@ -64,44 +73,46 @@ export function ActionsCell({ row }: { row: Row<z.infer<typeof schema>> }) {
     if (installOptions.ignoreUnsafeCert) {
       args.push("--ignore-unsafe-cert");
     }
-    if (installOptions.ghproxy) {
-      if (!installOptions.ghproxy.startsWith("http")) {
-        installOptions.ghproxy = `http://${installOptions.ghproxy}`;
-      }
-      args.push(`--install-ghproxy`);
-      args.push(installOptions.ghproxy);
+    const rawProxy = installOptions.ghproxy.trim();
+    if (rawProxy) {
+      // 使用局部变量规范化，严禁在渲染期原地变异 React state
+      const normalizedProxy = /^https?:\/\//i.test(rawProxy) ? rawProxy : `http://${rawProxy}`;
+      args.push("--install-ghproxy", normalizedProxy);
     }
-    if (installOptions.dir) {
-      args.push(`--install-dir`);
-      args.push(installOptions.dir);
+    const rawDir = installOptions.dir.trim();
+    if (rawDir) {
+      args.push("--install-dir", rawDir);
     }
-    if (installOptions.serviceName) {
-      args.push(`--install-service-name`);
-      args.push(installOptions.serviceName);
+    const rawServiceName = installOptions.serviceName.trim();
+    if (rawServiceName) {
+      args.push("--install-service-name", rawServiceName);
     }
+
+    const formatArg = (arg: string, platform: Platform) => {
+      if (/^--?[a-zA-Z0-9-]+$/.test(arg)) return arg;
+      return platform === "windows" ? quotePowerShellArg(arg) : quotePosixArg(arg);
+    };
 
     let finalCommand = "";
     switch (selectedPlatform) {
       case "linux":
         finalCommand =
           `wget -qO- https://raw.githubusercontent.com/komari-monitor/komari-agent/refs/heads/main/install.sh | sudo bash -s -- ` +
-          args.join(" ");
+          args.map((a) => formatArg(a, "linux")).join(" ");
         break;
       case "windows":
         finalCommand =
           `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command ` +
           `"iwr 'https://raw.githubusercontent.com/komari-monitor/komari-agent/refs/heads/main/install.ps1'` +
           ` -UseBasicParsing -OutFile 'install.ps1'; &` +
-          ` '.\\install.ps1'`;
-        args.forEach((arg) => {
-          finalCommand += ` '${arg}'`;
-        });
-        finalCommand += `"`;
+          ` '.\\install.ps1' ` +
+          args.map((a) => quotePowerShellArg(a)).join(" ") +
+          `"`;
         break;
       case "macos":
         finalCommand =
-            `zsh <(curl -sL https://raw.githubusercontent.com/komari-monitor/komari-agent/refs/heads/main/install.sh) ` +
-            args.join(" ");
+          `zsh <(curl -sL https://raw.githubusercontent.com/komari-monitor/komari-agent/refs/heads/main/install.sh) ` +
+          args.map((a) => formatArg(a, "macos")).join(" ");
         break;
     }
     return finalCommand;
@@ -217,6 +228,7 @@ export function ActionsCell({ row }: { row: Row<z.infer<typeof schema>> }) {
                   {t("admin.nodeTable.ghproxy", "GitHub 代理")}
                 </label>
                 <TextField.Root
+                  value={installOptions.ghproxy}
                   placeholder={t(
                     "admin.nodeTable.ghproxy_placeholder",
                     "GitHub 代理，为空则不使用代理"
@@ -232,6 +244,7 @@ export function ActionsCell({ row }: { row: Row<z.infer<typeof schema>> }) {
                   {t("admin.nodeTable.install_dir", "安装目录")}
                 </label>
                 <TextField.Root
+                  value={installOptions.dir}
                   placeholder={t(
                     "admin.nodeTable.install_dir_placeholder",
                     "安装目录，为空则使用默认目录(/opt/komari-agent)"
@@ -247,6 +260,7 @@ export function ActionsCell({ row }: { row: Row<z.infer<typeof schema>> }) {
                   {t("admin.nodeTable.serviceName", "服务名称")}
                 </label>
                 <TextField.Root
+                  value={installOptions.serviceName}
                   placeholder={t(
                     "admin.nodeTable.serviceName_placeholder",
                     "服务名称，为空则使用默认名称(komari-agent)"
@@ -290,7 +304,7 @@ export function ActionsCell({ row }: { row: Row<z.infer<typeof schema>> }) {
       {/** Edit Money */}
       <PriceDialog item={row.original} />
       {/** Delete Button */}
-      <Dialog.Root>
+      <Dialog.Root open={deleteOpen} onOpenChange={setDeleteOpen}>
         <Dialog.Trigger>
           <IconButton variant="ghost" color="red" className="text-destructive">
             <Trash2 className="p-1" />
@@ -305,22 +319,27 @@ export function ActionsCell({ row }: { row: Row<z.infer<typeof schema>> }) {
             <Dialog.Close>
               <Button variant="soft">{t("admin.nodeTable.cancel")}</Button>
             </Dialog.Close>
-            <Dialog.Trigger>
-              <Button
-                disabled={removing}
-                color="red"
-                onClick={async () => {
-                  setRemoving(true);
+            <Button
+              disabled={removing}
+              color="red"
+              onClick={async () => {
+                setRemoving(true);
+                try {
                   await removeClient(row.original.uuid);
-                  setRemoving(false);
+                  toast.success(t("common.deleted_successfully", "删除成功"));
+                  setDeleteOpen(false);
                   if (refreshTable) refreshTable();
-                }}
-              >
-                {removing
-                  ? t("admin.nodeTable.deleting")
-                  : t("admin.nodeTable.confirm")}
-              </Button>
-            </Dialog.Trigger>
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : t("common.error", "删除失败"));
+                } finally {
+                  setRemoving(false);
+                }
+              }}
+            >
+              {removing
+                ? t("admin.nodeTable.deleting")
+                : t("admin.nodeTable.confirm")}
+            </Button>
           </Flex>
         </Dialog.Content>
       </Dialog.Root>
@@ -333,9 +352,13 @@ export function ActionsCell({ row }: { row: Row<z.infer<typeof schema>> }) {
  * 字段：价格、货币、计费周期（天数）、到期时间、自动续费
  */
 function PriceDialog({ item }: { item: z.infer<typeof schema> }) {
+  const { t } = useTranslation();
   const refreshTable = React.useContext(DataTableRefreshContext);
   const [open, setOpen] = React.useState(false);
   const [loading, setLoading] = React.useState(false);
+  const [localExpiredInput, setLocalExpiredInput] = React.useState(() =>
+    toLocalDateTimeInputValue(item.expired_at)
+  );
   const [form, setForm] = React.useState({
     price: item.price ?? 0,
     currency: (item as any).currency ?? "¥",
@@ -344,7 +367,7 @@ function PriceDialog({ item }: { item: z.infer<typeof schema> }) {
     auto_renewal: (item as any).auto_renewal ?? false,
   });
 
-  // 打开时同步最新数据
+  // 打开时同步最新数据并将 UTC ISO 正确格式化为本地 datetime-local 字符串，避免非 UTC 时区偏移
   React.useEffect(() => {
     if (open) {
       setForm({
@@ -354,17 +377,22 @@ function PriceDialog({ item }: { item: z.infer<typeof schema> }) {
         expired_at: item.expired_at ?? "",
         auto_renewal: (item as any).auto_renewal ?? false,
       });
+      setLocalExpiredInput(toLocalDateTimeInputValue(item.expired_at));
     }
   }, [open, item]);
 
   const handleSave = async () => {
     setLoading(true);
     try {
-      console.log("[PriceDialog] Saving form data:", JSON.stringify(form));
-      const res = await fetch(`/api/admin/client/${item.uuid}/edit`, {
+      const convertedIso = fromLocalDateTimeInputValue(localExpiredInput);
+      const payload = {
+        ...form,
+        expired_at: convertedIso !== null ? convertedIso : form.expired_at,
+      };
+      const res = await fetch(`/api/admin/client/${encodeURIComponent(item.uuid)}/edit`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(form),
+        body: JSON.stringify(payload),
       });
       if (res.ok) {
         toast.success(t("admin.nodeEdit.saveSuccess", "保存成功"));
@@ -445,28 +473,13 @@ function PriceDialog({ item }: { item: z.infer<typeof schema> }) {
             <input
               type="datetime-local"
               className="rt-TextFieldInput rt-reset rt-TextFieldRoot rt-r-size-2 rt-variant-surface w-full"
-              value={form.expired_at ? form.expired_at.slice(0, 16) : ""}
+              value={localExpiredInput}
               onChange={(e) => {
                 const val = e.target.value;
-                if (!val) {
-                  setForm((f) => ({ ...f, expired_at: "" }));
-                  return;
-                }
-                // datetime-local 的 value 格式是 "YYYY-MM-DDTHH:mm"
-                // 手动输入时可能产生不完整值，需校验 Date 有效性
-                const d = new Date(val);
-                if (!isNaN(d.getTime())) {
-                  setForm((f) => ({ ...f, expired_at: d.toISOString() }));
-                }
-                // 如果 Date 无效（手动输入中间态），暂不更新 form，等输入完成
-              }}
-              onBlur={(e) => {
-                // 手动输入完成失焦时，再做一次最终校验转换
-                const val = e.target.value;
-                if (!val) return;
-                const d = new Date(val);
-                if (!isNaN(d.getTime())) {
-                  setForm((f) => ({ ...f, expired_at: d.toISOString() }));
+                setLocalExpiredInput(val);
+                const iso = fromLocalDateTimeInputValue(val);
+                if (iso !== null) {
+                  setForm((f) => ({ ...f, expired_at: iso }));
                 }
               }}
               disabled={loading}
@@ -475,7 +488,10 @@ function PriceDialog({ item }: { item: z.infer<typeof schema> }) {
               <Button
                 size="1"
                 variant="soft"
-                onClick={() => setForm((f) => ({ ...f, expired_at: "" }))}
+                onClick={() => {
+                  setLocalExpiredInput("");
+                  setForm((f) => ({ ...f, expired_at: "" }));
+                }}
                 disabled={loading}
               >
                 {t("admin.nodeTable.setToLongTerm", "设置为长期")}

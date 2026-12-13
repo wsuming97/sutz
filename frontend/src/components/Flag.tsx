@@ -13,8 +13,9 @@ interface FlagProps {
  * @returns 转换后的两字母国家代码（例如 "SG"），如果不是有效的旗帜 emoji 则返回 null。
  */
 const getCountryCodeFromFlagEmoji = (emoji: string): string | null => {
-  // 使用 Array.from() 来正确处理 Unicode 代理对，将 emoji 字符串拆分为逻辑上的字符数组。
-  // 对于一个国家旗帜 emoji，chars 数组的长度将是 2 (每个元素是一个区域指示符字符)。
+  if (typeof emoji !== "string" || !emoji) {
+    return null;
+  }
   const chars = Array.from(emoji);
 
   // 国家旗帜 emoji 应该由且仅由两个区域指示符字符组成

@@ -116,13 +116,17 @@ func Static(r *gin.RouterGroup, noRoute func(handlers ...gin.HandlerFunc)) {
 	}
 
 	getConfig := func() map[string]any {
-		cfg, _ := config.GetMany(map[string]any{
+		defaults := map[string]any{
 			config.DescriptionKey: "A simple server monitor tool.",
 			config.CustomHeadKey:  "",
 			config.CustomBodyKey:  "",
 			config.SitenameKey:    "Komari Monitor",
 			config.ThemeKey:       DefaultTheme,
-		})
+		}
+		cfg, err := config.GetMany(defaults)
+		if err != nil || cfg == nil {
+			return defaults
+		}
 		return cfg
 	}
 
@@ -176,7 +180,10 @@ func Static(r *gin.RouterGroup, noRoute func(handlers ...gin.HandlerFunc)) {
 		reqPath := c.Request.URL.Path
 		cfg := getConfig()
 
-		currentTheme := cfg[config.ThemeKey].(string)
+		currentTheme, _ := cfg[config.ThemeKey].(string)
+		if currentTheme == "" {
+			currentTheme = DefaultTheme
+		}
 		shouldReplace := true
 
 		// 特殊页面：强制使用 default 主题，且不进行内容替换
@@ -299,7 +306,10 @@ func Static(r *gin.RouterGroup, noRoute func(handlers ...gin.HandlerFunc)) {
 		}()
 		reqPath := c.Request.URL.Path
 		cfg := getConfig()
-		currentTheme := cfg[config.ThemeKey].(string)
+		currentTheme, _ := cfg[config.ThemeKey].(string)
+		if currentTheme == "" {
+			currentTheme = DefaultTheme
+		}
 
 		// SPA 静态资源回退
 		distPath := path.Join(DistDir, reqPath)

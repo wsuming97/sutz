@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/draw"
 	"image/jpeg"
 	"io"
 	"math"
@@ -194,7 +195,18 @@ var (
 	downloadMutex    sync.Mutex
 	downloadProgress *DownloadProgress
 	downloading      bool
+
+	// MJPEG 并发连接上限、串行渲染锁（保护非线程安全 opentype.Face）与短帧缓存
+	mjpegSem         = make(chan struct{}, 16)
+	mjpegRenderMu    sync.Mutex
+	mjpegCacheMu     sync.Mutex
+	mjpegFrameCache  = make(map[string]cachedJPEGFrame)
 )
+
+type cachedJPEGFrame struct {
+	data    []byte
+	builtAt time.Time
+}
 
 type DownloadProgress struct {
 	Total      int64
@@ -449,6 +461,14 @@ func (r *progressReader) Read(p []byte) (int, error) {
 
 // MjpegLiveHandler 处理 MJPEG 流请求
 func MjpegLiveHandler(c *gin.Context) {
+	select {
+	case mjpegSem <- struct{}{}:
+		defer func() { <-mjpegSem }()
+	default:
+		c.String(http.StatusServiceUnavailable, "too many active MJPEG streams")
+		return
+	}
+
 	initFont()
 
 	// 获取参数
@@ -484,17 +504,60 @@ func MjpegLiveHandler(c *gin.Context) {
 	}
 }
 
-func sendFrame(w http.ResponseWriter, ctx context.Context, lang string, tzOffset *int) {
+func getOrRenderJPEGFrame(ctx context.Context, lang string, tzOffset *int) ([]byte, error) {
+	cacheKey := lang
+	if tzOffset != nil {
+		cacheKey += "|" + strconv.Itoa(*tzOffset)
+	}
+	now := time.Now()
+	mjpegCacheMu.Lock()
+	if entry, ok := mjpegFrameCache[cacheKey]; ok && now.Sub(entry.builtAt) < refreshInterval {
+		data := entry.data
+		mjpegCacheMu.Unlock()
+		return data, nil
+	}
+	mjpegCacheMu.Unlock()
+
+	// Serialize frame rendering so shared opentype.Face is never accessed concurrently.
+	mjpegRenderMu.Lock()
+	defer mjpegRenderMu.Unlock()
+
+	// Double-check cache after acquiring render lock.
+	now = time.Now()
+	mjpegCacheMu.Lock()
+	if entry, ok := mjpegFrameCache[cacheKey]; ok && now.Sub(entry.builtAt) < refreshInterval {
+		data := entry.data
+		mjpegCacheMu.Unlock()
+		return data, nil
+	}
+	mjpegCacheMu.Unlock()
+
 	img := renderFrame(ctx, lang, tzOffset)
 	var buf bytes.Buffer
 	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 90}); err != nil {
+		return nil, err
+	}
+	encoded := buf.Bytes()
+
+	mjpegCacheMu.Lock()
+	if len(mjpegFrameCache) > 32 {
+		clear(mjpegFrameCache)
+	}
+	mjpegFrameCache[cacheKey] = cachedJPEGFrame{data: encoded, builtAt: now}
+	mjpegCacheMu.Unlock()
+	return encoded, nil
+}
+
+func sendFrame(w http.ResponseWriter, ctx context.Context, lang string, tzOffset *int) {
+	data, err := getOrRenderJPEGFrame(ctx, lang, tzOffset)
+	if err != nil || len(data) == 0 {
 		return
 	}
 
 	fmt.Fprintf(w, "--frame\r\n")
 	fmt.Fprintf(w, "Content-Type: image/jpeg\r\n")
-	fmt.Fprintf(w, "Content-Length: %d\r\n\r\n", buf.Len())
-	w.Write(buf.Bytes())
+	fmt.Fprintf(w, "Content-Length: %d\r\n\r\n", len(data))
+	_, _ = w.Write(data)
 	fmt.Fprintf(w, "\r\n")
 
 	if f, ok := w.(http.Flusher); ok {
@@ -508,10 +571,14 @@ func renderFrame(ctx context.Context, lang string, tzOffset *int) *image.RGBA {
 	ferr := fontError
 	fontMutex.RUnlock()
 
-	// 检查是否正在下载
+	// 检查是否正在下载（按值拷贝进度，避免与下载协程数据竞态）
 	downloadMutex.Lock()
 	isDownloading := downloading
-	progress := downloadProgress
+	var progress *DownloadProgress
+	if downloadProgress != nil {
+		cp := *downloadProgress
+		progress = &cp
+	}
 	downloadMutex.Unlock()
 
 	if !ready {
@@ -1162,11 +1229,10 @@ func parseNodeStatus(data map[string]interface{}) NodeStatus {
 // 绘图辅助函数
 
 func fillRect(img *image.RGBA, x, y, w, h int, c color.Color) {
-	for dy := 0; dy < h; dy++ {
-		for dx := 0; dx < w; dx++ {
-			img.Set(x+dx, y+dy, c)
-		}
+	if w <= 0 || h <= 0 {
+		return
 	}
+	draw.Draw(img, image.Rect(x, y, x+w, y+h), &image.Uniform{C: c}, image.Point{}, draw.Src)
 }
 
 func drawRect(img *image.RGBA, x, y, w, h int, c color.Color) {

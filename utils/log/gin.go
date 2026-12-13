@@ -3,10 +3,44 @@ package log
 import (
 	"fmt"
 	"log/slog"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 )
+
+var sensitiveQueryKeys = map[string]struct{}{
+	"token":         {},
+	"authorization": {},
+	"code":          {},
+	"temp_key":      {},
+	"2fa_code":      {},
+	"two_factor_code": {},
+	"otp":           {},
+	"password":      {},
+	"secret":        {},
+	"api_key":       {},
+	"appkey":        {},
+	"client_secret": {},
+}
+
+// SanitizeRawQuery redacts sensitive query parameter values before logging.
+func SanitizeRawQuery(rawQuery string) string {
+	if rawQuery == "" {
+		return ""
+	}
+	values, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return "[REDACTED_QUERY]"
+	}
+	for k := range values {
+		if _, sensitive := sensitiveQueryKeys[strings.ToLower(k)]; sensitive {
+			values.Set(k, "[REDACTED]")
+		}
+	}
+	return values.Encode()
+}
 
 // GinLogger 返回一个 gin.HandlerFunc，用于记录 HTTP 请求
 func GinLogger() gin.HandlerFunc {
@@ -38,7 +72,7 @@ func GinLogger() gin.HandlerFunc {
 
 		msg := fmt.Sprintf("%s %s %s", statusCodeColored, c.Request.Method, path)
 		if query != "" {
-			msg += "?" + query
+			msg += "?" + SanitizeRawQuery(query)
 		}
 		msg += fmt.Sprintf(" | %s | %s", c.ClientIP(), latency)
 

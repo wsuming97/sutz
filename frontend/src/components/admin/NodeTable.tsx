@@ -53,7 +53,7 @@ import { ChevronDown, Columns2, Copy, PlusIcon } from "lucide-react";
 
 import type { schema } from "./NodeTable/schema/node";
 import { DataTableRefreshContext } from "./NodeTable/schema/DataTableRefreshContext";
-import { t } from "i18next";
+import { useTranslation } from "react-i18next";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { ActionsCell } from "./NodeTable/NodeFunction";
 import { toast } from "sonner";
@@ -61,102 +61,106 @@ import { LoadingIcon } from "../Icones/icon";
 import { Dialog, Flex, Button, IconButton, Checkbox, TextField } from "@radix-ui/themes";
 import Loading from "../loading";
 
-const columns: ColumnDef<z.infer<typeof schema>>[] = [
-  {
-    id: "drag",
-    header: () => null,
-    cell: ({ row }) => <DragHandle id={row.original.uuid} />,
-  },
-  {
-    id: "select",
-    header: ({ table }) => (
-      <div className="flex items-center justify-center">
-        <Checkbox
-          size={"1"}
-          checked={
-            table.getIsAllRowsSelected() ||
-            (table.getIsSomeRowsSelected() && "indeterminate")
-          }
-          onCheckedChange={(value) => table.toggleAllRowsSelected(!!value)}
-        />
-      </div>
-    ),
-    cell: ({ row }) => (
-      <div className="flex items-center justify-center">
-        <Checkbox
-          size={"1"}
-          checked={row.getIsSelected()}
-          onCheckedChange={(value) => row.toggleSelected(!!value)}
-        />
-      </div>
-    ),
-    enableSorting: false,
-    enableHiding: false,
-  },
-  {
-    accessorKey: "name",
-    header: t("admin.nodeTable.name"),
-    cell: ({ row }) => {
-      return <TableCellViewer item={row.original} />;
-    },
-    enableHiding: false,
-  },
-  {
-    accessorKey: "ipv4",
-    header: t("admin.nodeTable.ipAddress"),
-    cell: ({ row }) => {
-      const ipv4 = row.original.ipv4;
-      const ipv6 = row.original.ipv6;
-      return (
-        <div className="flex flex-col gap-1 min-w-80">
-          {ipv4 && (
-            <div className="flex items-center gap-1">
-              <span>{ipv4}</span>
-              <IconButton
-                variant="ghost"
-                onClick={async () => {
-                  const ok = await copyToClipboard(ipv4);
-                  if (ok) toast.success(t("copy_success"));
-                }}
-              >
-                <Copy size={16} />
-              </IconButton>
-            </div>
-          )}
-          {ipv6 && (
-            <div className="flex items-center gap-1">
-              <span>{ipv6}</span>
-              <IconButton
-                variant="ghost"
-                className="size-5"
-                onClick={async () => {
-                  const ok = await copyToClipboard(ipv6);
-                  if (ok) toast.success(t("copy_success"));
-                }}
-              >
-                <Copy size={16} />
-              </IconButton>
-            </div>
-          )}
-        </div>
-      );
-    },
-  },
-  {
-    accessorKey: "version",
-    header: t("admin.nodeTable.clientVersion"),
-    cell: ({ row }) => <div className="w-32">{row.getValue("version")}</div>,
-  },
-  {
-    id: "actions",
-    cell: ({ row }) => <ActionsCell row={row} />,
-  },
-];
-
 export function DataTable() {
+  const { t } = useTranslation();
   const [data, setData] = React.useState<z.infer<typeof schema>[]>([]);
   const [isLoading, setIsLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
+
+  const columns = React.useMemo<ColumnDef<z.infer<typeof schema>>[]>(
+    () => [
+      {
+        id: "drag",
+        header: () => null,
+        cell: ({ row }) => <DragHandle id={row.original.uuid} />,
+      },
+      {
+        id: "select",
+        header: ({ table }) => (
+          <div className="flex items-center justify-center">
+            <Checkbox
+              size={"1"}
+              checked={
+                table.getIsAllRowsSelected() ||
+                (table.getIsSomeRowsSelected() && "indeterminate")
+              }
+              onCheckedChange={(value) => table.toggleAllRowsSelected(!!value)}
+            />
+          </div>
+        ),
+        cell: ({ row }) => (
+          <div className="flex items-center justify-center">
+            <Checkbox
+              size={"1"}
+              checked={row.getIsSelected()}
+              onCheckedChange={(value) => row.toggleSelected(!!value)}
+            />
+          </div>
+        ),
+        enableSorting: false,
+        enableHiding: false,
+      },
+      {
+        accessorKey: "name",
+        header: t("admin.nodeTable.name"),
+        cell: ({ row }) => {
+          return <TableCellViewer item={row.original} />;
+        },
+        enableHiding: false,
+      },
+      {
+        accessorKey: "ipv4",
+        header: t("admin.nodeTable.ipAddress"),
+        cell: ({ row }) => {
+          const ipv4 = row.original.ipv4;
+          const ipv6 = row.original.ipv6;
+          return (
+            <div className="flex flex-col gap-1 min-w-80">
+              {ipv4 && (
+                <div className="flex items-center gap-1">
+                  <span>{ipv4}</span>
+                  <IconButton
+                    variant="ghost"
+                    onClick={async () => {
+                      const ok = await copyToClipboard(ipv4);
+                      if (ok) toast.success(t("copy_success"));
+                    }}
+                  >
+                    <Copy size={16} />
+                  </IconButton>
+                </div>
+              )}
+              {ipv6 && (
+                <div className="flex items-center gap-1">
+                  <span>{ipv6}</span>
+                  <IconButton
+                    variant="ghost"
+                    className="size-5"
+                    onClick={async () => {
+                      const ok = await copyToClipboard(ipv6);
+                      if (ok) toast.success(t("copy_success"));
+                    }}
+                  >
+                    <Copy size={16} />
+                  </IconButton>
+                </div>
+              )}
+            </div>
+          );
+        },
+      },
+      {
+        accessorKey: "version",
+        header: t("admin.nodeTable.clientVersion"),
+        cell: ({ row }) => <div className="w-32">{row.getValue("version")}</div>,
+      },
+      {
+        id: "actions",
+        cell: ({ row }) => <ActionsCell row={row} />,
+      },
+    ],
+    [t]
+  );
 
   const [rowSelection, setRowSelection] = React.useState({});
   const [columnVisibility, setColumnVisibility] =
@@ -199,26 +203,36 @@ export function DataTable() {
     }
   }
 
-  React.useEffect(() => {
-    setIsLoading(true);
+  const refreshTable = React.useCallback((showLoading = false) => {
+    if (showLoading) setIsLoading(true);
     setError(null);
     fetch("/api/admin/client/list")
       .then((res) => {
         if (!res.ok) {
-          toast.error(t("admin.nodeTable.errorLoadNodeList"));
           throw new Error(`HTTP error! status: ${res.status}`);
         }
         return res.json();
       })
       .then((list: z.infer<typeof schema>[]) => {
-        setData([...list].sort((a, b) => (a.weight ?? 0) - (b.weight ?? 0)));
-        setIsLoading(false);
+        const arr = Array.isArray(list) ? list : [];
+        setData([...arr].sort((a, b) => (a.weight ?? 0) - (b.weight ?? 0)));
       })
       .catch((e) => {
         console.error("Failed to fetch node list:", e);
-        if (data.length > 0) setError(t("admin.nodeTable.errorLoadNodeList"));
+        const msg = showLoading
+          ? t("admin.nodeTable.errorLoadNodeList")
+          : t("admin.nodeTable.errorRefreshNodeList");
+        setError(msg);
+        toast.error(msg);
+      })
+      .finally(() => {
+        setIsLoading(false);
       });
-  }, [data.length]);
+  }, [t]);
+
+  React.useEffect(() => {
+    refreshTable(true);
+  }, [refreshTable]);
 
   const table = useReactTable({
     data,
@@ -241,67 +255,44 @@ export function DataTable() {
     getFacetedRowModel: getFacetedRowModel(),
     getFacetedUniqueValues: getFacetedUniqueValues(),
   });
-  function handleDragEnd(event: DragEndEvent) {
+
+  async function handleDragEnd(event: DragEndEvent) {
     const { active, over } = event;
-    if (active && over) {
-      if (active.id !== over.id) {
-        setData((currentData) => {
-          const oldIndex = currentData.findIndex(
-            (item) => item.uuid === active.id
-          );
-          const newIndex = currentData.findIndex(
-            (item) => item.uuid === over.id
-          );
-          if (oldIndex === -1 || newIndex === -1) return currentData;
+    if (!active || !over || active.id === over.id) return;
 
-          const newData = arrayMove(currentData, oldIndex, newIndex);
+    const oldIndex = data.findIndex((item) => item.uuid === active.id);
+    const newIndex = data.findIndex((item) => item.uuid === over.id);
+    if (oldIndex === -1 || newIndex === -1) return;
 
-          // 重新生成 weight
-          const updatedData = newData.map((item, index) => ({
-            ...item,
-            weight: index, // 从 0 开始重新设置 weight
-          }));
+    const previousData = data;
+    const newData = arrayMove(data, oldIndex, newIndex);
+    const updatedData = newData.map((item, index) => ({
+      ...item,
+      weight: index,
+    }));
 
-          // 构造 { uuid: weight } 对象
-          const orderObj = updatedData.reduce((acc, cur) => {
-            acc[cur.uuid] = cur.weight!;
-            return acc;
-          }, {} as Record<string, number>);
+    const orderObj = updatedData.reduce((acc, cur) => {
+      acc[cur.uuid] = cur.weight!;
+      return acc;
+    }, {} as Record<string, number>);
 
-          // 提交到后端
-          fetch("/api/admin/client/order", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(orderObj),
-          });
-          console.log("提交的顺序:", JSON.stringify(orderObj));
-          return updatedData;
-        });
+    // 乐观更新后在 updater 外发 POST，失败则回滚顺序
+    setData(updatedData);
+    try {
+      const res = await fetch("/api/admin/client/order", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(orderObj),
+      });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
       }
+    } catch (err) {
+      console.error("Failed to save node order:", err);
+      setData(previousData);
+      toast.error(t("common.error", { defaultValue: "保存排序失败" }));
     }
   }
-
-  // 新增：刷新数据的方法
-  const refreshTable = React.useCallback(() => {
-    // setIsLoading(true);
-    setError(null);
-    fetch("/api/admin/client/list")
-      .then((res) => {
-        if (!res.ok) {
-          throw new Error(`HTTP error! status: ${res.status}`);
-        }
-        return res.json();
-      })
-      .then((list) => {
-        setData([...list].sort((a, b) => (a.weight ?? 0) - (b.weight ?? 0)));
-        setIsLoading(false);
-      })
-      .catch((e) => {
-        console.error("Failed to refresh node list:", e);
-        setError(t("admin.nodeTable.errorRefreshNodeList"));
-        setIsLoading(false);
-      });
-  }, []);
 
   if (isLoading) {
     return (

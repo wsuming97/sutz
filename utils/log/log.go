@@ -11,32 +11,39 @@ import (
 	"time"
 )
 
+func colorize(code, format string, v ...interface{}) string {
+	if len(v) == 0 {
+		return "\033[" + code + "m" + format + "\033[0m"
+	}
+	return "\033[" + code + "m" + fmt.Sprintf(format, v...) + "\033[0m"
+}
+
 func Green(format string, v ...interface{}) string {
-	return fmt.Sprintf("\033[32m"+format+"\033[0m", v...)
+	return colorize("32", format, v...)
 }
 
 func Yellow(format string, v ...interface{}) string {
-	return fmt.Sprintf("\033[33m"+format+"\033[0m", v...)
+	return colorize("33", format, v...)
 }
 
 func Red(format string, v ...interface{}) string {
-	return fmt.Sprintf("\033[31m"+format+"\033[0m", v...)
+	return colorize("31", format, v...)
 }
 
 func Blue(format string, v ...interface{}) string {
-	return fmt.Sprintf("\033[34m"+format+"\033[0m", v...)
+	return colorize("34", format, v...)
 }
 
 func Cyan(format string, v ...interface{}) string {
-	return fmt.Sprintf("\033[36m"+format+"\033[0m", v...)
+	return colorize("36", format, v...)
 }
 
 func Gray(format string, v ...interface{}) string {
-	return fmt.Sprintf("\033[90m"+format+"\033[0m", v...)
+	return colorize("90", format, v...)
 }
 
 func White(format string, v ...interface{}) string {
-	return fmt.Sprintf("\033[37m"+format+"\033[0m", v...)
+	return colorize("37", format, v...)
 }
 
 type LogHandler struct {
@@ -85,19 +92,19 @@ func (h *LogHandler) Handle(_ context.Context, r slog.Record) error {
 		}
 	case slog.LevelInfo:
 		if group != "" {
-			levelStr = Green(fmt.Sprintf("[INFO/%s]", group))
+			levelStr = Green("[INFO/%s]", group)
 		} else {
 			levelStr = Green("[INFO]")
 		}
 	case slog.LevelWarn:
 		if group != "" {
-			levelStr = Yellow(fmt.Sprintf("[WARN/%s]", group))
+			levelStr = Yellow("[WARN/%s]", group)
 		} else {
 			levelStr = Yellow("[WARN]")
 		}
 	case slog.LevelError:
 		if group != "" {
-			levelStr = Red(fmt.Sprintf("[ERROR/%s]", group))
+			levelStr = Red("[ERROR/%s]", group)
 		} else {
 			levelStr = Red("[ERROR]")
 		}
@@ -109,7 +116,7 @@ func (h *LogHandler) Handle(_ context.Context, r slog.Record) error {
 			timeStr,
 			levelStr,
 			r.Message,
-			Gray(fmt.Sprintf("(%s:%d)", file, line)))
+			Gray("(%s:%d)", file, line))
 	} else {
 		msg = fmt.Sprintf("%s %s %s",
 			timeStr,
@@ -119,7 +126,7 @@ func (h *LogHandler) Handle(_ context.Context, r slog.Record) error {
 
 	r.Attrs(func(a slog.Attr) bool {
 		if a.Key != "_group" { // 跳过内部使用的 _group 属性
-			msg += fmt.Sprintf(" %s=%s", Cyan(a.Key), Yellow(fmt.Sprintf("%v", a.Value)))
+			msg += fmt.Sprintf(" %s=%s", Cyan("%s", a.Key), Yellow("%v", a.Value))
 		}
 		return true
 	})

@@ -1,110 +1,185 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/gorilla/websocket"
 	"github.com/komari-monitor/komari/database/accounts"
 	"github.com/komari-monitor/komari/database/dbcore"
 	"github.com/komari-monitor/komari/database/models"
-	"github.com/komari-monitor/komari/protocol/v1"
+	v1 "github.com/komari-monitor/komari/protocol/v1"
 	agent_runtime "github.com/komari-monitor/komari/web/agent"
 )
 
+const (
+	wsClientsReadLimit  = 64 << 10 // 64 KiB
+	wsClientsWriteWait  = 10 * time.Second
+	wsSnapshotCacheTTL  = 1 * time.Second
+)
+
+type wsClientsSnapshotPayload struct {
+	Online []string             `json:"online"`
+	Data   map[string]v1.Report `json:"data"`
+}
+
+type cachedWSSnapshot struct {
+	mu      sync.Mutex
+	payload []byte
+	builtAt time.Time
+}
+
+var (
+	wsAdminSnapshotCache cachedWSSnapshot
+	wsGuestSnapshotCache cachedWSSnapshot
+)
+
+// buildClientsPayload constructs a value-copied snapshot without mutating shared *v1.Report pointers.
+func buildClientsPayload(isLogin bool, hiddenMap map[string]bool, filterUUID string) wsClientsSnapshotPayload {
+	resp := wsClientsSnapshotPayload{
+		Online: []string{},
+		Data:   map[string]v1.Report{},
+	}
+
+	for _, key := range agent_runtime.GetAllOnlineUUIDs() {
+		if !isLogin && hiddenMap[key] {
+			continue
+		}
+		if filterUUID != "" && key != filterUUID {
+			continue
+		}
+		resp.Online = append(resp.Online, key)
+	}
+
+	for key, reportPtr := range agent_runtime.GetLatestReport() {
+		if reportPtr == nil {
+			continue
+		}
+		if !isLogin && hiddenMap[key] {
+			continue
+		}
+		if filterUUID != "" && key != filterUUID {
+			continue
+		}
+		// Copy by value before mutating fields to prevent data race on shared *v1.Report.
+		rep := *reportPtr
+		rep.UUID = ""
+		if rep.CPU.Usage == 0 {
+			rep.CPU.Usage = 0.01
+		}
+		resp.Data[key] = rep
+	}
+
+	return resp
+}
+
+func getOrBuildAllClientsSnapshot(isLogin bool, hiddenMap map[string]bool) ([]byte, error) {
+	cache := &wsGuestSnapshotCache
+	if isLogin {
+		cache = &wsAdminSnapshotCache
+	}
+	now := time.Now()
+	cache.mu.Lock()
+	if len(cache.payload) > 0 && now.Sub(cache.builtAt) < wsSnapshotCacheTTL {
+		out := cache.payload
+		cache.mu.Unlock()
+		return out, nil
+	}
+	cache.mu.Unlock()
+
+	payload := buildClientsPayload(isLogin, hiddenMap, "")
+	encoded, err := json.Marshal(gin.H{"status": "success", "data": payload})
+	if err != nil {
+		return nil, err
+	}
+
+	cache.mu.Lock()
+	cache.payload = encoded
+	cache.builtAt = now
+	cache.mu.Unlock()
+	return encoded, nil
+}
+
+func loadHiddenClientMap() map[string]bool {
+	hiddenMap := map[string]bool{}
+	var hiddenClients []models.Client
+	db := dbcore.GetDBInstance()
+	_ = db.Select("uuid").Where("hidden = ?", true).Find(&hiddenClients).Error
+	for _, cli := range hiddenClients {
+		hiddenMap[cli.UUID] = true
+	}
+	return hiddenMap
+}
+
 func GetClients(c *gin.Context) {
-	// 升级到ws
 	if !IsWebSocketUpgrade(c) {
 		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "error": "Require WebSocket upgrade"})
 		return
 	}
-	// Upgrade the HTTP connection to a WebSocket connection
 	conn, err := UpgradeWebSocket(c)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "error": "Failed to upgrade to WebSocket." + err.Error()})
 		return
 	}
+	conn.SetReadLimit(wsClientsReadLimit)
 	defer conn.Close()
 
-	// 初始化用户信息
-	var (
-		isLogin    = false
-		hiddenMap  = map[string]bool{}
-		session, _ = c.Cookie("session_token")
-	)
-
-	// 登录状态检查
-	_, err = accounts.GetUserBySession(session)
-	if err == nil {
-		isLogin = true
-	}
-
-	// 仅在未登录时需要 Hidden 信息做过滤
-	if !isLogin {
-		var hiddenClients []models.Client
-		db := dbcore.GetDBInstance()
-		_ = db.Select("uuid").Where("hidden = ?", true).Find(&hiddenClients).Error
-		for _, cli := range hiddenClients {
-			hiddenMap[cli.UUID] = true
+	isLogin := false
+	session, _ := c.Cookie("session_token")
+	if session != "" {
+		if _, err := accounts.GetUserBySession(session); err == nil {
+			isLogin = true
 		}
 	}
 
-	// 请求
 	for {
-		var resp struct {
-			Online []string             `json:"online"` // 已建立连接的客户端uuid列表
-			Data   map[string]v1.Report `json:"data"`   // 最后上报的数据
-		}
-
-		resp.Online = []string{}
-		resp.Data = map[string]v1.Report{}
-
 		_, data, err := conn.ReadMessage()
 		if err != nil {
-			//log.Println("Error reading message:", err)
 			return
 		}
 		message := string(data)
 
 		uuID := ""
-		if message != "get" { // 非请求全部内容
+		if message != "get" {
 			if strings.HasPrefix(message, "get ") {
 				uuID = strings.TrimSpace(strings.TrimPrefix(message, "get "))
 			} else {
-				conn.WriteJSON(gin.H{"status": "error", "error": "Invalid message"})
+				_ = conn.SetWriteDeadline(time.Now().Add(wsClientsWriteWait))
+				_ = conn.WriteJSON(gin.H{"status": "error", "error": "Invalid message"})
 				continue
 			}
 		}
 
-		// 在线客户端uuid列表（WebSocket 与非 WebSocket）
-		for _, key := range agent_runtime.GetAllOnlineUUIDs() {
-			if !isLogin && hiddenMap[key] {
-				continue
+		// Periodically re-check session validity on long-lived WS connections.
+		if isLogin && session != "" {
+			if _, err := accounts.GetUserBySession(session); err != nil {
+				isLogin = false
 			}
-			if uuID != "" && key != uuID {
-				continue
-			}
-			resp.Online = append(resp.Online, key)
 		}
 
-		//过往节点数据信息
-		for key, report := range agent_runtime.GetLatestReport() {
-			if !isLogin && hiddenMap[key] {
-				continue
-			}
-			if uuID != "" && key != uuID {
-				continue
-			}
-
-			report.UUID = "" // 不暴露 uuid
-			if report.CPU.Usage == 0 {
-				report.CPU.Usage = 0.01
-			}
-			resp.Data[key] = *report
+		var hiddenMap map[string]bool
+		if !isLogin {
+			hiddenMap = loadHiddenClientMap()
 		}
 
-		err = conn.WriteJSON(gin.H{"status": "success", "data": resp})
-		if err != nil {
+		_ = conn.SetWriteDeadline(time.Now().Add(wsClientsWriteWait))
+		if uuID == "" {
+			encoded, err := getOrBuildAllClientsSnapshot(isLogin, hiddenMap)
+			if err != nil {
+				return
+			}
+			if err := conn.WriteMessage(websocket.TextMessage, encoded); err != nil {
+				return
+			}
+			continue
+		}
+
+		resp := buildClientsPayload(isLogin, hiddenMap, uuID)
+		if err := conn.WriteJSON(gin.H{"status": "success", "data": resp}); err != nil {
 			return
 		}
 	}

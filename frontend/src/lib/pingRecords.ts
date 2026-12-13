@@ -45,9 +45,22 @@ type PingRecordsCacheEntry = {
 const PING_RECORDS_CACHE_TTL_MS = 60_000;
 export const PING_RECORDS_AUTO_REFRESH_MS = 60_000;
 const MAX_CONCURRENT_PING_RECORD_REQUESTS = 2;
+const MAX_PING_RECORDS_CACHE_ENTRIES = 50;
 const pingRecordsCache = new Map<string, PingRecordsCacheEntry>();
 let activePingRecordRequests = 0;
 const pingRecordRequestQueue: Array<() => void> = [];
+
+function setCacheEntryLRU(key: string, entry: PingRecordsCacheEntry) {
+  if (pingRecordsCache.has(key)) {
+    pingRecordsCache.delete(key);
+  }
+  pingRecordsCache.set(key, entry);
+  while (pingRecordsCache.size > MAX_PING_RECORDS_CACHE_ENTRIES) {
+    const oldestKey = pingRecordsCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    pingRecordsCache.delete(oldestKey);
+  }
+}
 
 const emptyPingRecordsResponse: PingRecordsResponse = {
   count: 0,
@@ -68,9 +81,11 @@ function getCacheKey(uuid: string, hours: number): string {
 }
 
 function normalizeResponse(result: Partial<PingRecordsResponse> | null | undefined): PingRecordsResponse {
-  const records = [...(result?.records || [])].sort(
-    (a, b) => new Date(a.time).getTime() - new Date(b.time).getTime()
-  );
+  const rawRecords = result?.records || [];
+  const records = rawRecords
+    .map((rec) => ({ rec, ts: Date.parse(rec.time) }))
+    .sort((a, b) => a.ts - b.ts)
+    .map((x) => x.rec);
 
   return {
     count: result?.count ?? records.length,
@@ -120,6 +135,8 @@ export async function fetchPingRecords(
   const cached = pingRecordsCache.get(cacheKey);
 
   if (cached) {
+    // 命中 LRU 刷新访问顺序
+    setCacheEntryLRU(cacheKey, cached);
     if (cached.promise) return cached.promise;
     if (!options.forceRefresh && cached.expiresAt > now && cached.data) {
       return cached.data;
@@ -135,7 +152,7 @@ export async function fetchPingRecords(
   )
     .then((result) => {
       const data = normalizeResponse(result);
-      pingRecordsCache.set(cacheKey, {
+      setCacheEntryLRU(cacheKey, {
         data,
         expiresAt: Date.now() + PING_RECORDS_CACHE_TTL_MS,
       });
@@ -146,7 +163,7 @@ export async function fetchPingRecords(
       throw error;
     });
 
-  pingRecordsCache.set(cacheKey, {
+  setCacheEntryLRU(cacheKey, {
     promise,
     expiresAt: now + PING_RECORDS_CACHE_TTL_MS,
   });

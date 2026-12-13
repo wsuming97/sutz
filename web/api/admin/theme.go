@@ -6,37 +6,83 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/komari-monitor/komari/database/dbcore"
 	"github.com/komari-monitor/komari/database/models"
 	"github.com/komari-monitor/komari/pkg/config"
+	"github.com/komari-monitor/komari/utils/netguard"
 	"github.com/komari-monitor/komari/web/api"
 	"github.com/komari-monitor/komari/web/public"
 )
 
+const maxThemeArchiveBytes = 50 << 20 // 50 MiB
+
+var themeSafeHTTPClient = netguard.NewSafeHTTPClient(30*time.Second, 5)
+
+// SafeThemeDir resolves a theme directory under baseDir after validating short
+// against strict alphanumeric/underscore/hyphen rules and verifying containment.
+func SafeThemeDir(baseDir, short string) (string, error) {
+	if !isValidThemeShort(short) {
+		return "", errors.New("主题名称格式无效，只允许字母、数字、下划线和连字符")
+	}
+	absBase, err := filepath.Abs(baseDir)
+	if err != nil {
+		return "", err
+	}
+	target := filepath.Join(absBase, short)
+	absTarget, err := filepath.Abs(target)
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(absBase, absTarget)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || strings.ContainsAny(rel, `/\`) {
+		return "", errors.New("非法的主题目录路径")
+	}
+	return absTarget, nil
+}
+
 // UploadTheme 上传主题
 func UploadTheme(c *gin.Context) {
-	// 读取上传的文件内容
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxThemeArchiveBytes)
+	// 读取上传的文件内容（上限 50 MiB）
 	data, err := io.ReadAll(c.Request.Body)
-	if err != nil || len(data) == 0 {
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			api.RespondError(c, http.StatusRequestEntityTooLarge, "主题文件超过 50MB 限制")
+			return
+		}
+		api.RespondError(c, http.StatusBadRequest, "读取主题文件失败")
+		return
+	}
+	if len(data) == 0 {
 		api.RespondError(c, http.StatusBadRequest, "请选择要上传的主题文件")
 		return
 	}
 
-	// 临时文件名
-	tempFile := filepath.Join(os.TempDir(), "uploaded_theme.zip")
-	if err := os.WriteFile(tempFile, data, 0644); err != nil {
+	tmp, err := os.CreateTemp("", "komari_uploaded_theme_*.zip")
+	if err != nil {
+		api.RespondError(c, http.StatusInternalServerError, "创建临时文件失败: "+err.Error())
+		return
+	}
+	tempFile := tmp.Name()
+	defer os.Remove(tempFile)
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
 		api.RespondError(c, http.StatusInternalServerError, "保存文件失败: "+err.Error())
 		return
 	}
-	defer os.Remove(tempFile)
+	if err := tmp.Close(); err != nil {
+		api.RespondError(c, http.StatusInternalServerError, "保存文件失败: "+err.Error())
+		return
+	}
 
 	// 检查文件扩展名（这里假定上传的就是zip）
 	if !strings.HasSuffix(strings.ToLower(tempFile), ".zip") {
@@ -108,7 +154,11 @@ func DeleteTheme(c *gin.Context) {
 		return
 	}
 
-	themeDir := filepath.Join("./data/theme", req.Short)
+	themeDir, err := SafeThemeDir("./data/theme", req.Short)
+	if err != nil {
+		api.RespondError(c, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	// 检查主题是否存在
 	if _, err := os.Stat(themeDir); os.IsNotExist(err) {
@@ -133,9 +183,13 @@ func SetTheme(c *gin.Context) {
 		return
 	}
 
-	// 如果不是default主题，检查主题是否存在
+	// 如果不是default主题，检查名称合法性与主题是否存在
 	if themeName != "default" {
-		themeDir := filepath.Join("./data/theme", themeName)
+		themeDir, err := SafeThemeDir("./data/theme", themeName)
+		if err != nil {
+			api.RespondError(c, http.StatusBadRequest, err.Error())
+			return
+		}
 		themeConfigPath := filepath.Join(themeDir, "komari-theme.json")
 
 		if _, err := os.Stat(themeConfigPath); os.IsNotExist(err) {
@@ -295,40 +349,26 @@ func isValidThemeShort(short string) bool {
 	return true
 }
 
-// downloadThemeFromURL 从URL下载主题文件
-// isPrivateIP checks if the resolved IP addresses are private/internal
-func isPrivateIP(host string) bool {
-	ips, err := net.LookupHost(host)
-	if err != nil {
-		return true // fail closed
+func isValidGitHubSegment(s string) bool {
+	if s == "" || len(s) > 100 || s == "." || s == ".." {
+		return false
 	}
-	for _, ipStr := range ips {
-		ip := net.ParseIP(ipStr)
-		if ip == nil {
-			continue
-		}
-		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
-			return true
+	for _, r := range s {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') ||
+			(r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-') {
+			return false
 		}
 	}
-	return false
+	return true
 }
 
 func downloadThemeFromURL(rawURL string) ([]byte, error) {
-	// SSRF protection: block requests to private/internal IPs
-	parsedURL, err := url.Parse(rawURL)
-	if err != nil {
-		return nil, fmt.Errorf("invalid URL: %v", err)
-	}
-	if parsedURL.Scheme != "http" && parsedURL.Scheme != "https" {
-		return nil, fmt.Errorf("only http and https schemes are allowed")
-	}
-	if isPrivateIP(parsedURL.Hostname()) {
-		return nil, fmt.Errorf("requests to private/internal addresses are not allowed")
+	if _, err := netguard.ValidateHTTPURL(rawURL); err != nil {
+		return nil, err
 	}
 
-	// 发送HTTP GET请求
-	resp, err := http.Get(rawURL)
+	// 使用防 SSRF（含 302 重定向与 DNS Rebinding 防护）及超时客户端
+	resp, err := themeSafeHTTPClient.Get(rawURL)
 	if err != nil {
 		return nil, fmt.Errorf("下载主题文件失败: %v", err)
 	}
@@ -339,10 +379,13 @@ func downloadThemeFromURL(rawURL string) ([]byte, error) {
 		return nil, fmt.Errorf("下载主题文件失败，HTTP状态码: %d", resp.StatusCode)
 	}
 
-	// 读取响应内容
-	data, err := io.ReadAll(resp.Body)
+	// 读取响应内容（限制上限 50 MiB）
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxThemeArchiveBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("读取主题文件内容失败: %v", err)
+	}
+	if len(data) > maxThemeArchiveBytes {
+		return nil, errors.New("下载的主题文件超过 50MB 限制")
 	}
 
 	// 检查文件大小
@@ -354,26 +397,16 @@ func downloadThemeFromURL(rawURL string) ([]byte, error) {
 }
 
 // getGitHubReleaseDownloadURL 从GitHub API获取最新release的下载链接
-// 该函数通过GitHub API获取指定仓库最新release的资源下载链接
-// 参考API: https://api.github.com/repos/{owner}/{repo}/releases/latest
-// 参数:
-//   - owner: GitHub仓库所有者
-//   - repo: GitHub仓库名称
-//
-// 返回:
-//   - 最新release的第一个资源的下载链接
-//   - 错误信息（如果有）
 func getGitHubReleaseDownloadURL(owner, repo string) (string, error) {
-	if owner == "" || repo == "" {
-		return "", errors.New("GitHub仓库所有者和仓库名称不能为空")
+	if !isValidGitHubSegment(owner) || !isValidGitHubSegment(repo) {
+		return "", errors.New("GitHub仓库所有者或仓库名称格式无效")
 	}
 
 	// 构建GitHub API URL
-	// 使用GitHub API获取最新release信息
-	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/%s/releases/latest", owner, repo)
+	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/%s/releases/latest", url.PathEscape(owner), url.PathEscape(repo))
 
 	// 发送HTTP GET请求
-	resp, err := http.Get(apiURL)
+	resp, err := themeSafeHTTPClient.Get(apiURL)
 	if err != nil {
 		return "", fmt.Errorf("获取GitHub release信息失败: %v", err)
 	}
@@ -384,15 +417,14 @@ func getGitHubReleaseDownloadURL(owner, repo string) (string, error) {
 		return "", fmt.Errorf("获取GitHub release信息失败，HTTP状态码: %d", resp.StatusCode)
 	}
 
-	// 解析JSON响应
-	// GitHub API返回的JSON包含assets数组，每个asset包含browser_download_url字段
+	// 解析JSON响应（限制 2 MiB）
 	var releaseInfo struct {
 		Assets []struct {
 			BrowserDownloadURL string `json:"browser_download_url"`
 		} `json:"assets"`
 	}
 
-	if err := json.NewDecoder(resp.Body).Decode(&releaseInfo); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&releaseInfo); err != nil {
 		return "", fmt.Errorf("解析GitHub API响应失败: %v", err)
 	}
 
@@ -401,8 +433,6 @@ func getGitHubReleaseDownloadURL(owner, repo string) (string, error) {
 		return "", errors.New("GitHub release中没有可下载的资源")
 	}
 
-	// 返回第一个资源的下载链接
-	// 相当于shell命令: curl -s https://api.github.com/repos/owner/repo/releases/latest | jq -r ".assets[0].browser_download_url"
 	return releaseInfo.Assets[0].BrowserDownloadURL, nil
 }
 
@@ -475,8 +505,12 @@ func UpdateTheme(c *gin.Context) {
 		return
 	}
 
-	// 检查主题是否存在
-	themeDir := filepath.Join("./data/theme", req.Short)
+	// 严格校验主题名称并检查目录边界
+	themeDir, err := SafeThemeDir("./data/theme", req.Short)
+	if err != nil {
+		api.RespondError(c, http.StatusBadRequest, err.Error())
+		return
+	}
 	themeConfigPath := filepath.Join(themeDir, "komari-theme.json")
 
 	if _, err := os.Stat(themeConfigPath); os.IsNotExist(err) {

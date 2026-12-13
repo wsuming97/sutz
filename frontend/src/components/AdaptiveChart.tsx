@@ -2,7 +2,6 @@
 
 import React from "react";
 import { useTheme } from "@/contexts/ThemeContext";
-import { useAnimatedNumber } from "@/hooks/useAnimatedNumber";
 import CircleChart from "./CircleChart";
 import { Progress } from "@/components/ui/progress";
 
@@ -17,11 +16,11 @@ interface AdaptiveChartProps {
 
 export default function AdaptiveChart({ value, label, subLabel, color, compact = false, animate = false }: AdaptiveChartProps) {
   const { themeConfig } = useTheme();
-  const chartValue = Math.min(Math.max(value, 0), 100);
-  const isCircle = themeConfig.graphDesign !== 'minimal' && themeConfig.graphDesign !== 'progress' && themeConfig.graphDesign !== 'bar';
-  const shouldAnimateVisual = animate && themeConfig.graphDesign !== 'minimal' && !isCircle;
-  const animatedValue = useAnimatedNumber(chartValue, { enabled: shouldAnimateVisual });
-  const visualValue = Math.min(Math.max(animatedValue, 0), 100);
+  const safeVal = Number.isFinite(value) ? value : 0;
+  const chartValue = Math.min(Math.max(safeVal, 0), 100);
+  // 使用纯 CSS transition 替代 3N 路 60fps JS requestAnimationFrame 循环，避免高频 setState 风暴
+  const visualValue = chartValue;
+  const barTransitionClass = animate ? "transition-transform duration-500 ease-out" : "";
 
   // Get theme colors - must use full class names for Tailwind JIT
   const getColorClass = (val: number) => {
@@ -130,7 +129,7 @@ export default function AdaptiveChart({ value, label, subLabel, color, compact =
           <div className="h-[40px] w-[30px] flex flex-col justify-end items-center">
             <div className="w-full flex flex-col justify-end items-center h-full relative">
               <div
-                className={`w-full rounded-t-lg origin-bottom ${getBarColorClass(visualValue)}`}
+                className={`w-full rounded-t-lg origin-bottom ${barTransitionClass} ${getBarColorClass(visualValue)}`}
                 style={{ transform: `scaleY(${visualValue / 100})`, height: '100%' }}
               />
               <div className="absolute inset-0 flex items-center justify-center">
@@ -151,15 +150,12 @@ export default function AdaptiveChart({ value, label, subLabel, color, compact =
         <div className="h-[90px] w-[60px] flex flex-col justify-end items-center">
           <div className="w-full flex flex-col justify-end items-center h-full relative">
             <div
-              className={`w-full rounded-t-lg origin-bottom ${getBarColorClass(visualValue)}`}
+              className={`w-full rounded-t-lg origin-bottom ${barTransitionClass} ${getBarColorClass(visualValue)}`}
               style={{ transform: `scaleY(${visualValue / 100})`, height: '100%' }}
             />
             <div className="absolute inset-0 flex items-center justify-center">
               <span className={`text-xs font-bold drop-shadow-lg ${
-                chartValue >= 80 ? 'text-white' :
-                chartValue >= 60 ? 'text-white' :
-                chartValue >= 30 ? 'text-white' :
-                'text-foreground'
+                chartValue >= 30 ? 'text-white' : 'text-foreground'
               }`}>
                 {Math.round(chartValue)}%
               </span>

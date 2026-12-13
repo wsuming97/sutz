@@ -27,7 +27,23 @@
     "password_strength_error": "密碼必須包含大寫，小寫字母和數字",
     "password_too_short_error": "密碼長度必須至少8位",
     "qr_fetch_error": "無法加載二維碼",
-    "title": "帳戶"
+    "title": "帳戶",
+    "2fa": "雙因素認證 (2FA)",
+    "2fa_code_invalid": "請輸入 6 位數字驗證碼",
+    "2fa_code_label": "6 位驗證碼",
+    "2fa_disable_confirm_desc": "請輸入目前驗證器中的 6 位動態驗證碼以確認關閉 2FA。",
+    "2fa_disable_failed": "關閉 2FA 失敗",
+    "2fa_disable_success": "雙因素認證已關閉",
+    "2fa_disabled_desc": "使用 Google Authenticator 或 OTP 應用程式增強帳戶安全",
+    "2fa_enable_failed": "啟用 2FA 失敗",
+    "2fa_enable_success": "雙因素認證已成功啟用",
+    "2fa_enabled_desc": "已啟用 2FA 認證保護",
+    "2fa_scan_desc": "請使用驗證器 App 掃描 QR 碼後，輸入 6 位動態驗證碼完成啟用。",
+    "change_password": "修改密碼",
+    "confirm_disable_2fa": "確認關閉",
+    "confirm_enable_2fa": "驗證並啟用",
+    "current_username": "目前使用者名稱",
+    "username": "修改使用者名稱"
   },
   "account_settings": {
     "bind_github": "綁定GitHub帳戶",
@@ -146,7 +162,7 @@
       "namePlaceholder": "Name",
       "noData": "沒有數據",
       "nodeList": "節點列表",
-      "noResults": "No results",
+      "noResults": "無符合結果",
       "price": "價格",
       "priceTips": "0不顯示，-1表示免費",
       "searchByName": "查找伺服器",
@@ -290,7 +306,14 @@
     "update_available": "有新版本",
     "updated_successfully": "成功更新",
     "weight": "權重",
-    "map": "地圖"
+    "map": "地圖",
+    "enable": "啟用",
+    "no_results": "無結果",
+    "retry": "重試",
+    "saved_successfully": "儲存成功",
+    "sort": "排序",
+    "submitting": "提交中...",
+    "unknown": "未知"
   },
   "copy": "複製",
   "copy_success": "已複製到剪貼板",
@@ -345,13 +368,18 @@
     "title": "登入",
     "two_factor": "雙因素認證",
     "username": "用戶名",
-    "required": "Username and password are required.",
-    "failed": "Login failed.",
-    "network_error": "Network error.",
-    "logging_in": "Logging in..."
+    "required": "請輸入使用者名稱和密碼",
+    "failed": "登入失敗",
+    "network_error": "網路錯誤",
+    "logging_in": "登入中..."
   },
   "logs": {
-    "title": "日誌"
+    "title": "日誌",
+    "details": "日誌詳情",
+    "message": "訊息內容",
+    "per_page": "每頁筆數",
+    "time": "時間",
+    "type": "類型"
   },
   "network_speed": "網路速率",
   "nodeCard": {
@@ -395,7 +423,8 @@
     "totalTransfer": "總傳輸",
     "totalUpload": "總上傳",
     "uptime": "運行時間",
-    "virtualization": "虛擬化"
+    "virtualization": "虛擬化",
+    "latency": "延遲"
   },
   "nodes": {
     "empty": "暫無伺服器資料",
@@ -403,7 +432,11 @@
   },
   "notification": {
     "load": {
-      "title": "負載通知"
+      "title": "負載通知",
+      "add_rule": "新增負載告警規則",
+      "duration": "持續時間",
+      "metric": "指標",
+      "threshold": "閾值"
     },
     "offline": {
       "batch_edit": "批量修改",
@@ -416,7 +449,13 @@
       "tips": "為了避免頻繁發送通知，我們設定了寬限期：</br> <b>寬限期</b>：客戶端離線後，如果在這段時間內沒有重新上線，就會發送離線通知",
       "title": "離線通知"
     },
-    "title": "通知"
+    "title": "通知",
+    "traffic_report": {
+      "errors": {
+        "fetch_failed": "取得流量報表失敗"
+      },
+      "title": "流量日報/週報/月報告警"
+    }
   },
   "page_not_found": "真不巧，網頁被小鞠吃掉了。",
   "ping": {
@@ -428,7 +467,12 @@
     "task": "任務",
     "task_view": "任務視圖",
     "title": "延遲監測",
-    "type": "類型"
+    "type": "類型",
+    "bind_tasks": "編輯關聯的任務",
+    "default_on": "預設套用於所有新節點",
+    "default_on_description": "請選擇至少一台伺服器或開啟預設套用",
+    "default_on_short": "[預設包含新節點]",
+    "select_tasks": "選擇任務"
   },
   "pwa": {
     "browser": "瀏覽器模式",
@@ -479,7 +523,16 @@
     "loading": "加載中...",
     "login_method": "登入方式",
     "session_id": "會話 ID",
-    "title": "會話管理"
+    "title": "會話管理",
+    "all_deleted_successfully": "所有工作階段已清除",
+    "confirm_delete_all": "確認登出所有工作階段？",
+    "confirm_revoke": "確認登出此工作階段？",
+    "deleted_successfully": "工作階段清除成功",
+    "failed_to_delete": "清除失敗",
+    "failed_to_delete_all": "清除失敗",
+    "ip": "IP 位址",
+    "revoke": "登出",
+    "user_agent": "裝置/瀏覽器"
   },
   "settings": {
     "api": {
@@ -518,7 +571,7 @@
       "test_button": "測試",
       "test_description": "測試選定的GEOIP資料庫",
       "test_title": "測試GeoIP",
-      "title": "GeoIP",
+      "title": "GeoIP 設定",
       "update_error": "更新 GeoIP 資料庫失敗",
       "update_success": "GeoIP 資料庫更新成功",
       "update_title": "更新 GeoIP 資料庫"
@@ -580,7 +633,9 @@
       "template_description": "Komari 將按照消息通知模板發送通知",
       "test_description": "發送測試消息",
       "test_title": "發送測試消息",
-      "title": "通知"
+      "title": "通知",
+      "provider_fetch_failed": "取得訊息提供商失敗",
+      "provider_settings_fetch_failed": "取得設定失敗"
     },
     "record": {
       "enabled": "開啟歷史記錄",
@@ -619,7 +674,9 @@
       "script_domain_description": "為安裝腳本定義面板的連接地址，方便多個域名的用戶，並不會影響其他域名的訪問。留空使用當前域名。",
       "send_ip_addr_to_guest": "向訪客顯示部分IP地址",
       "send_ip_addr_to_guest_description": "未登入的情況下可以透過 common:getNodes 查看部分IP地址資訊，形如 9.*.*.* / fe80:*:*:*:*:*:*:*。用於部分主題展示IP。",
-      "title": "站點"
+      "title": "站點",
+      "cors_origin_check_enabled": "API CORS 跨來源校驗",
+      "cors_origin_check_enabled_description": "啟用跨來源防護"
     },
     "sso": {
       "callback_url_tips": "回調地址：{{url}}",
@@ -646,9 +703,40 @@
       "provider_description": "選擇用於單點登錄的身份驗證提供商",
       "provider_fields": "登錄參數",
       "provider_fields_description": "設置您選擇登錄方式的詳細信息",
-      "title": "單點登錄"
+      "title": "單點登錄",
+      "provider_fetch_failed": "取得 SSO 提供商失敗",
+      "provider_save_failed": "儲存失敗",
+      "provider_settings_fetch_failed": "取得設定失敗"
     },
-    "title": "設置"
+    "title": "設置",
+    "database": {
+      "actions": {
+        "optimize": "最佳化資料表",
+        "vacuum": "VACUUM（回收空間）",
+        "vacuum_full": "VACUUM FULL（完全重建）"
+      },
+      "confirm_description": "此操作將整理壓縮資料庫空間，期間可能短暫阻斷寫入。",
+      "confirm_title": "確認執行資料庫維護",
+      "invalid_response": "資料庫回應格式無效",
+      "load_error": "載入資料庫資訊失敗",
+      "local_total": "本機資料庫總佔用",
+      "local_total_description": "所有本機資料庫檔案合計磁碟佔用",
+      "locations": {
+        "external": "外部",
+        "local": "本機"
+      },
+      "main": "主資料庫",
+      "maintaining": "維護中...",
+      "maintenance_button": "執行維護",
+      "maintenance_description": "檢視資料庫佔用並執行空間回收與最佳化。",
+      "maintenance_error": "資料庫維護失敗",
+      "maintenance_partial_failure": "資料庫維護部分失敗",
+      "maintenance_success": "資料庫維護完成",
+      "maintenance_title": "資料庫維護",
+      "monitoring": "監控時序庫",
+      "operation_failed": "操作失敗",
+      "title": "資料庫維護"
+    }
   },
   "status_settings": "狀態顯示設置",
   "themeCustomizer": {
@@ -749,7 +837,10 @@
       }
     },
     "backgroundMaskOpacity": "蒙版不透明度",
-    "backgroundMaskOpacityHint": "在背景圖片上疊加白色（淺色模式）或黑色（深色模式）蒙版，數值越高文字越清晰易讀。"
+    "backgroundMaskOpacityHint": "在背景圖片上疊加白色（淺色模式）或黑色（深色模式）蒙版，數值越高文字越清晰易讀。",
+    "showRamDiskTotal": "顯示記憶體/磁碟總量",
+    "showRamDiskTotalDescription": "在卡片與表格中顯示已用 / 總量。",
+    "title": "即時主題自訂"
   },
   "terminal": {
     "disconnect": "連接已斷開",
@@ -916,5 +1007,32 @@
       "stale": "匯率非最新",
       "updatedAt": "匯率更新時間 {{value}}"
     }
-  }
+  },
+  "copy_failed": "複製失敗，請手動選擇複製",
+  "setup": {
+    "confirmPassword": "確認密碼",
+    "confirmPasswordPlaceholder": "請再次輸入密碼",
+    "desc": "首次部署，請設定管理員帳號與密碼",
+    "error": {
+      "failed": "設定失敗",
+      "network": "網路錯誤，請重試",
+      "passwordMin": "密碼至少 6 個字元",
+      "passwordMismatch": "兩次輸入的密碼不一致",
+      "usernameMin": "使用者名稱至少 3 個字元"
+    },
+    "hint": "此頁面僅在首次部署時出現，設定完成後將自動消失",
+    "password": "密碼",
+    "passwordPlaceholder": "請輸入密碼（至少 6 個字元）",
+    "submit": "完成設定",
+    "submitting": "正在設定...",
+    "success": {
+      "desc": "管理員帳號建立成功，正在跳轉至控制面板...",
+      "title": "🎉 設定完成"
+    },
+    "title": "初始化設定",
+    "username": "管理員使用者名稱",
+    "usernamePlaceholder": "請輸入使用者名稱（至少 3 個字元）"
+  },
+  "warn_https_desc": "目前連線未使用 HTTPS 加密，存在安全風險。",
+  "warn_websocket_desc": "即時狀態連線異常，正在回退或重試。"
 }

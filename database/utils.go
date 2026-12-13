@@ -75,7 +75,7 @@ func GetPublicInfo() (map[string]interface{}, error) {
 	}
 	// Try to load theme declaration file and merge defaults for managed configuration
 	// Theme declarations live in ./data/theme/<short>/komari-theme.json
-	if cst.Theme != "" && cst.Theme != "default" {
+	if cst.Theme != "" && cst.Theme != "default" && isSafeThemeShort(cst.Theme) {
 		themeConfigPath := filepath.Join("./data/theme", cst.Theme, "komari-theme.json")
 		if _, err := os.Stat(themeConfigPath); err == nil {
 			b, err := os.ReadFile(themeConfigPath)
@@ -142,4 +142,17 @@ func GetPublicInfo() (map[string]interface{}, error) {
 		"theme":                     cst.Theme,
 		"theme_settings":            tc_data,
 	}, nil
+}
+
+func isSafeThemeShort(short string) bool {
+	if short == "" || short == "default" {
+		return false
+	}
+	for _, r := range short {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') ||
+			(r >= '0' && r <= '9') || r == '_' || r == '-') {
+			return false
+		}
+	}
+	return true
 }

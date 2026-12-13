@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { useLiveData } from "@/contexts/LiveDataContext";
+import { useEffect, useMemo, useState } from "react";
+import { useNodeLiveData } from "@/contexts/LiveDataContext";
 import { useTranslation } from "react-i18next";
 import { Card, CardContent } from "@/components/ui/card";
 import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
@@ -33,7 +33,7 @@ type LoadChartProps = {
 
 const LoadChart = ({ uuid, data = [] }: LoadChartProps) => {
   const { t } = useTranslation();
-  const { live_data: all_live_data } = useLiveData();
+  const { live: live_data } = useNodeLiveData(uuid ?? "");
   const { nodeList } = useNodeList();
   const { publicInfo } = usePublicInfo();
   const max_record_preserve_time = publicInfo?.record_preserve_time || 0;
@@ -42,55 +42,62 @@ const LoadChart = ({ uuid, data = [] }: LoadChartProps) => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const presetViews = [
-    { label: t("chart.hours", { count: 4 }), value: "hours-4", hours: 4 },
-    { label: t("chart.days", { count: 1 }), value: "hours-24", hours: 24 },
-    { label: t("chart.days", { count: 7 }), value: "hours-168", hours: 168 },
-    { label: t("chart.days", { count: 30 }), value: "hours-720", hours: 720 },
-  ];
-  const avaliableView: { label: string; value: string; hours?: number }[] = [
-    { label: t("common.real_time"), value: "real-time" },
-  ];
-  
-  if (
-    typeof max_record_preserve_time === "number" &&
-    max_record_preserve_time > 0
-  ) {
-    for (const v of presetViews) {
-      if (max_record_preserve_time >= v.hours) {
-        avaliableView.push({ label: v.label, value: v.value, hours: v.hours });
+  const presetViews = useMemo(
+    () => [
+      { label: t("chart.hours", { count: 4 }), value: "hours-4", hours: 4 },
+      { label: t("chart.days", { count: 1 }), value: "hours-24", hours: 24 },
+      { label: t("chart.days", { count: 7 }), value: "hours-168", hours: 168 },
+      { label: t("chart.days", { count: 30 }), value: "hours-720", hours: 720 },
+    ],
+    [t]
+  );
+
+  const avaliableView = useMemo(() => {
+    const views: { label: string; value: string; hours?: number }[] = [
+      { label: t("common.real_time"), value: "real-time" },
+    ];
+
+    if (
+      typeof max_record_preserve_time === "number" &&
+      max_record_preserve_time > 0
+    ) {
+      for (const v of presetViews) {
+        if (max_record_preserve_time >= v.hours) {
+          views.push({ label: v.label, value: v.value, hours: v.hours });
+        }
+      }
+      const maxPreset = presetViews[presetViews.length - 1];
+      if (max_record_preserve_time > maxPreset.hours) {
+        const dynamicLabel =
+          max_record_preserve_time % 24 === 0
+            ? `${t("chart.days", {
+                count: Math.floor(max_record_preserve_time / 24),
+              })}`
+            : `${t("chart.hours", { count: max_record_preserve_time })}`;
+        views.push({
+          label: dynamicLabel,
+          value: `hours-${max_record_preserve_time}`,
+          hours: max_record_preserve_time,
+        });
+      } else if (
+        max_record_preserve_time > 4 &&
+        !presetViews.some((v) => v.hours === max_record_preserve_time)
+      ) {
+        const dynamicLabel =
+          max_record_preserve_time % 24 === 0
+            ? `${t("chart.days", {
+                count: Math.floor(max_record_preserve_time / 24),
+              })}`
+            : `${t("chart.hours", { count: max_record_preserve_time })}`;
+        views.push({
+          label: dynamicLabel,
+          value: `hours-${max_record_preserve_time}`,
+          hours: max_record_preserve_time,
+        });
       }
     }
-    const maxPreset = presetViews[presetViews.length - 1];
-    if (max_record_preserve_time > maxPreset.hours) {
-      const dynamicLabel =
-        max_record_preserve_time % 24 === 0
-          ? `${t("chart.days", {
-              count: Math.floor(max_record_preserve_time / 24),
-            })}`
-          : `${t("chart.hours", { count: max_record_preserve_time })}`;
-      avaliableView.push({
-        label: dynamicLabel,
-        value: `hours-${max_record_preserve_time}`,
-        hours: max_record_preserve_time,
-      });
-    } else if (
-      max_record_preserve_time > 4 &&
-      !presetViews.some((v) => v.hours === max_record_preserve_time)
-    ) {
-      const dynamicLabel =
-        max_record_preserve_time % 24 === 0
-          ? `${t("chart.days", {
-              count: Math.floor(max_record_preserve_time / 24),
-            })}`
-          : `${t("chart.hours", { count: max_record_preserve_time })}`;
-      avaliableView.push({
-        label: dynamicLabel,
-        value: `hours-${max_record_preserve_time}`,
-        hours: max_record_preserve_time,
-      });
-    }
-  }
+    return views;
+  }, [max_record_preserve_time, presetViews, t]);
 
   useEffect(() => {
     if (avaliableView.length > 0) {
@@ -107,36 +114,54 @@ const LoadChart = ({ uuid, data = [] }: LoadChartProps) => {
       setLoading(false);
       return;
     }
+
+    const controller = new AbortController();
     setLoading(true);
     setError(null);
-    fetch(`/api/records/load?uuid=${uuid}&hours=${selected.hours}`)
+    fetch(
+      `/api/records/load?uuid=${encodeURIComponent(uuid)}&hours=${selected.hours}`,
+      { signal: controller.signal }
+    )
       .then((res) => {
         if (!res.ok) throw new Error(res.statusText);
         return res.json();
       })
       .then((resp) => {
-        const records = resp.data?.records || [];
+        if (controller.signal.aborted) return;
+        const records: RecordFormat[] = resp.data?.records || [];
         const gpuDevices = resp.data?.gpu_devices || {};
 
+        // 预建 Map<timestampMs, gpuRecord>，将 O(N*M) 嵌套线性扫描降为 O(N+M)
+        const gpuMaps: Array<Map<number, any>> = [];
+        for (const deviceIndex in gpuDevices) {
+          const device = gpuDevices[deviceIndex];
+          const map = new Map<number, any>();
+          if (Array.isArray(device?.records)) {
+            for (const gr of device.records) {
+              const ts = Date.parse(gr.time);
+              if (Number.isFinite(ts)) map.set(ts, gr);
+            }
+          }
+          gpuMaps.push(map);
+        }
+
         const mergedRecords = records.map((record: RecordFormat) => {
+          const recTs = Date.parse(record.time);
           const gpuDetailed = [];
 
-          for (const deviceIndex in gpuDevices) {
-            const device = gpuDevices[deviceIndex];
-            const gpuRecord = device.records?.find(
-              (gr: any) =>
-                new Date(gr.time).getTime() === new Date(record.time).getTime()
-            );
-
+          for (const gpuMap of gpuMaps) {
+            const gpuRecord = Number.isFinite(recTs) ? gpuMap.get(recTs) : undefined;
             if (gpuRecord) {
+              const memTotal = Number(gpuRecord.mem_total) || 0;
               gpuDetailed.push({
                 usage: gpuRecord.utilization,
-                memory: (gpuRecord.mem_used / gpuRecord.mem_total) * 100,
+                memory: memTotal > 0 ? (gpuRecord.mem_used / memTotal) * 100 : 0,
                 temperature: gpuRecord.temperature,
                 device_index: gpuRecord.device_index,
                 device_name: gpuRecord.device_name,
-                mem_total: gpuRecord.mem_total,
-                mem_used: gpuRecord.mem_used,});
+                mem_total: memTotal,
+                mem_used: gpuRecord.mem_used,
+              });
             }
           }
 
@@ -147,17 +172,19 @@ const LoadChart = ({ uuid, data = [] }: LoadChartProps) => {
         });
 
         mergedRecords.sort(
-          (a: RecordFormat, b: RecordFormat) =>
-            new Date(a.time).getTime() - new Date(b.time).getTime()
+          (a: RecordFormat, b: RecordFormat) => Date.parse(a.time) - Date.parse(b.time)
         );
         setRemoteData(mergedRecords);
         setLoading(false);
       })
       .catch((err) => {
+        if (err?.name === "AbortError") return;
         setError(err.message || "Error");
         setLoading(false);
       });
-  }, [hoursView, uuid]);
+
+    return () => controller.abort();
+  }, [hoursView, uuid, avaliableView]);
 
   const colors = ["#F38181", "#FCE38A", "#EAFFD0", "#95E1D3"];
   const primaryColor = colors[0];
@@ -169,7 +196,7 @@ const LoadChart = ({ uuid, data = [] }: LoadChartProps) => {
     bottom: 0,
     left: 16,
   };
-  const live_data = all_live_data?.data?.data[uuid ?? ""];
+  const node = useMemo(() => nodeList?.find((n) => n.uuid === uuid), [nodeList, uuid]);
   const timeFormatter = (value: any, index: number) => {
     if (index === 0 || index === chartData.length - 1) {
       if (
@@ -188,7 +215,6 @@ const LoadChart = ({ uuid, data = [] }: LoadChartProps) => {
     }
     return "";
   };
-  const node = nodeList?.find((n) => n.uuid === uuid);
   const lableFormatter = (value: any) => {
     const date = new Date(value);
     if (hoursView === "real-time") {
@@ -224,28 +250,41 @@ const LoadChart = ({ uuid, data = [] }: LoadChartProps) => {
   const hour = minute * 60;
   const MAX_REALTIME_POINTS = 30 * 5;
   const isRealtime = hoursView === "real-time";
-  const realtimeData = Array.isArray(data)
-    ? data.slice(-MAX_REALTIME_POINTS)
-    : data;
 
-  const chartData = isRealtime
-    ? realtimeData
-    : hoursView === presetViews[0].value
-    ? fillMissingTimePoints(remoteData ?? [], minute, hour * 4, minute * 2)
-    : (() => {
-        const selectedHours =
-          presetViews.find((v) => v.value === hoursView)?.hours ||
-          avaliableView.find((v) => v.value === hoursView)?.hours ||
-          24;
-        const interval = selectedHours > 120 ? hour : minute * 15;
-        const maxGap = interval * 2;
-        return fillMissingTimePoints(
-          remoteData ?? [],
-          interval,
-          hour * selectedHours,
-          maxGap
-        );
-      })();
+  // 缓存 chartData 与 RAM 派生数组，防止历史视图因 2s 实时刷新无谓重算与重绘 SVG
+  const chartData = useMemo(() => {
+    if (isRealtime) {
+      return Array.isArray(data) ? data.slice(-MAX_REALTIME_POINTS) : data;
+    }
+    if (hoursView === presetViews[0].value) {
+      return fillMissingTimePoints(remoteData ?? [], minute, hour * 4, minute * 2);
+    }
+    const selectedHours =
+      presetViews.find((v) => v.value === hoursView)?.hours ||
+      avaliableView.find((v) => v.value === hoursView)?.hours ||
+      24;
+    const interval = selectedHours > 120 ? hour : minute * 15;
+    const maxGap = interval * 2;
+    return fillMissingTimePoints(
+      remoteData ?? [],
+      interval,
+      hour * selectedHours,
+      maxGap
+    );
+  }, [isRealtime, data, hoursView, presetViews, remoteData, avaliableView, minute, hour]);
+
+  const ramChartData = useMemo(
+    () =>
+      chartData.map((item) => ({
+        time: item.time,
+        ram: node?.mem_total && node.mem_total > 0 ? ((item.ram ?? 0) / node.mem_total) * 100 : 0,
+        ram_raw: item.ram,
+        swap: node?.swap_total && node.swap_total > 0 ? ((item.swap ?? 0) / node.swap_total) * 100 : 0,
+        swap_raw: item.swap,
+        client: item.client,
+      })),
+    [chartData, node?.mem_total, node?.swap_total]
+  );
 
   return (
     <div className="flex flex-col items-center gap-4 w-full max-w-screen">
@@ -284,7 +323,7 @@ const LoadChart = ({ uuid, data = [] }: LoadChartProps) => {
           <CardContent className="p-4">
           {ChartTitle(
             "CPU",
-            live_data?.cpu?.usage ? `${live_data.cpu.usage.toFixed(2)}%` : "-"
+            live_data?.cpu?.usage !== undefined ? `${live_data.cpu.usage.toFixed(2)}%` : "-"
           )}
           <ChartContainer
             config={{
@@ -300,7 +339,8 @@ const LoadChart = ({ uuid, data = [] }: LoadChartProps) => {
                 dataKey="time"
                 tickLine={false}
                 tickFormatter={timeFormatter}
-                interval={0}
+                interval="preserveStartEnd"
+                minTickGap={30}
               />
               <YAxis
                 tickLine={false}
@@ -342,14 +382,14 @@ const LoadChart = ({ uuid, data = [] }: LoadChartProps) => {
             "Ram",
             <div className="flex flex-col items-end gap-0 text-sm">
               <label>
-                {live_data?.ram?.used
+                {live_data?.ram?.used !== undefined
                   ? `${formatBytes(live_data.ram.used)} / ${formatBytes(
                       node?.mem_total || 0
                     )}`
                   : "-"}
               </label>
               <label>
-                {live_data?.swap?.used
+                {live_data?.swap?.used !== undefined
                   ? `${formatBytes(live_data.swap.used)} / ${formatBytes(
                       node?.swap_total || 0
                     )}`
@@ -370,12 +410,7 @@ const LoadChart = ({ uuid, data = [] }: LoadChartProps) => {
             }}
           >
             <AreaChart
-              data={chartData.map((item) => ({
-                time: item.time,
-                ram: node?.mem_total && node.mem_total > 0 ? ((item.ram ?? 0) / node.mem_total) * 100 : 0,
-                ram_raw: item.ram,
-                swap: node?.swap_total && node.swap_total > 0 ? ((item.swap ?? 0) / node.swap_total) * 100 : 0,swap_raw: item.swap,client: item.client,
-              }))}
+              data={ramChartData}
               accessibilityLayer
               margin={chartMargin}
             >
@@ -384,7 +419,8 @@ const LoadChart = ({ uuid, data = [] }: LoadChartProps) => {
                 dataKey="time"
                 tickLine={false}
                 tickFormatter={timeFormatter}
-                interval={0}
+                interval="preserveStartEnd"
+                minTickGap={30}
               />
               <YAxis
                 tickLine={false}
@@ -454,7 +490,7 @@ const LoadChart = ({ uuid, data = [] }: LoadChartProps) => {
           <CardContent className="p-4">
           {ChartTitle(
             "Disk",
-            live_data?.disk?.used
+            live_data?.disk?.used !== undefined
               ? `${formatBytes(live_data.disk.used)} / ${formatBytes(
                   node?.disk_total || 0
                 )}`
@@ -474,7 +510,8 @@ const LoadChart = ({ uuid, data = [] }: LoadChartProps) => {
                 dataKey="time"
                 tickLine={false}
                 tickFormatter={timeFormatter}
-                interval={0}
+                interval="preserveStartEnd"
+                minTickGap={30}
               />
               <YAxis
                 tickLine={false}
@@ -544,7 +581,8 @@ const LoadChart = ({ uuid, data = [] }: LoadChartProps) => {
                 dataKey="time"
                 tickLine={false}
                 tickFormatter={timeFormatter}
-                interval={0}
+                interval="preserveStartEnd"
+                minTickGap={30}
               />
               <YAxis
                 tickLine={false}
@@ -615,7 +653,8 @@ const LoadChart = ({ uuid, data = [] }: LoadChartProps) => {
                 dataKey="time"
                 tickLine={false}
                 tickFormatter={timeFormatter}
-                interval={0}
+                interval="preserveStartEnd"
+                minTickGap={30}
               />
               <YAxis
                 tickLine={false}
@@ -675,12 +714,13 @@ const LoadChart = ({ uuid, data = [] }: LoadChartProps) => {
                 dataKey="time"
                 tickLine={false}
                 tickFormatter={timeFormatter}
-                interval={0}
+                interval="preserveStartEnd"
+                minTickGap={30}
               />
               <YAxis
                 tickLine={false}
                 axisLine={false}
-                domain={[0, 100]}
+                domain={[0, "auto"]}
                 tickFormatter={(value) =>
                   `${value}`
                 }
@@ -738,7 +778,9 @@ const LoadChart = ({ uuid, data = [] }: LoadChartProps) => {
                   <div className="text-center">
                     <div className="font-medium">{t("chart.gpu_memory")}</div>
                     <div className="text-lg font-bold text-foreground">
-                      {((gpu.memory_used / gpu.memory_total) * 100).toFixed(1)}%
+                      {gpu.memory_total > 0
+                        ? `${((gpu.memory_used / gpu.memory_total) * 100).toFixed(1)}%`
+                        : "0.0%"}
                     </div>
                   </div>
                   <div className="text-center">

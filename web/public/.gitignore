@@ -1,2 +1,5 @@
 dist/*
 defaultTheme/*
+!defaultTheme/dist/
+defaultTheme/dist/*
+!defaultTheme/dist/.gitkeep

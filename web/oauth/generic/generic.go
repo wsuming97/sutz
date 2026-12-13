@@ -36,19 +36,22 @@ func (g *Generic) GetAuthorizationURL(redirectURI string) (string, string) {
 	g.stateCache.Set(state, true, cache.DefaultExpiration)
 	return authURL, state
 }
+var genericHTTPClient = &http.Client{Timeout: 10 * time.Second}
+
 func (g *Generic) OnCallback(ctx *gin.Context, state string, query map[string]string, callbackURI string) (factory.OidcCallback, error) {
 	code := query["code"]
 
-	// 验证state防止CSRF攻击
+	// 验证state防止CSRF攻击（一次性消费）
 	if g.stateCache == nil {
 		return factory.OidcCallback{}, fmt.Errorf("state cache not initialized")
-	}
-	if _, ok := g.stateCache.Get(state); !ok {
-		return factory.OidcCallback{}, fmt.Errorf("invalid state")
 	}
 	if state == "" {
 		return factory.OidcCallback{}, fmt.Errorf("invalid state")
 	}
+	if _, ok := g.stateCache.Get(state); !ok {
+		return factory.OidcCallback{}, fmt.Errorf("invalid state")
+	}
+	g.stateCache.Delete(state)
 
 	// 获取code
 	if code == "" {
@@ -64,15 +67,21 @@ func (g *Generic) OnCallback(ctx *gin.Context, state string, query map[string]st
 		"grant_type":    {"authorization_code"},
 	}
 
-	req, _ := http.NewRequest("POST", g.Addition.TokenURL, strings.NewReader(data.Encode()))
+	req, err := http.NewRequest("POST", g.Addition.TokenURL, strings.NewReader(data.Encode()))
+	if err != nil {
+		return factory.OidcCallback{}, fmt.Errorf("failed to build token request")
+	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := genericHTTPClient.Do(req)
 	if err != nil {
 		return factory.OidcCallback{}, fmt.Errorf("failed to get access token: %s", utils.DataMasking(err.Error(), []string{g.Addition.ClientSecret, g.Addition.ClientId}))
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return factory.OidcCallback{}, fmt.Errorf("token endpoint returned status %d", resp.StatusCode)
+	}
 
 	var tokenResp struct {
 		AccessToken string `json:"access_token"`
@@ -81,17 +90,26 @@ func (g *Generic) OnCallback(ctx *gin.Context, state string, query map[string]st
 	if err := json.NewDecoder(resp.Body).Decode(&tokenResp); err != nil {
 		return factory.OidcCallback{}, fmt.Errorf("failed to parse access token response: %s", utils.DataMasking(err.Error(), []string{g.Addition.ClientSecret, g.Addition.ClientId}))
 	}
+	if tokenResp.AccessToken == "" {
+		return factory.OidcCallback{}, fmt.Errorf("empty access token returned")
+	}
 
 	// 获取用户信息
-	userReq, _ := http.NewRequest("GET", g.Addition.UserInfoURL, nil)
+	userReq, err := http.NewRequest("GET", g.Addition.UserInfoURL, nil)
+	if err != nil {
+		return factory.OidcCallback{}, fmt.Errorf("failed to build user info request")
+	}
 	userReq.Header.Set("Authorization", "Bearer "+tokenResp.AccessToken)
 	userReq.Header.Set("Accept", "application/json")
 
-	userResp, err := http.DefaultClient.Do(userReq)
+	userResp, err := genericHTTPClient.Do(userReq)
 	if err != nil {
 		return factory.OidcCallback{}, fmt.Errorf("failed to get user info: %v", err)
 	}
 	defer userResp.Body.Close()
+	if userResp.StatusCode != http.StatusOK {
+		return factory.OidcCallback{}, fmt.Errorf("user info endpoint returned status %d", userResp.StatusCode)
+	}
 
 	var user map[string]interface{}
 	if err := json.NewDecoder(userResp.Body).Decode(&user); err != nil {
@@ -99,11 +117,15 @@ func (g *Generic) OnCallback(ctx *gin.Context, state string, query map[string]st
 	}
 
 	userId, ok := user[g.Addition.UserIDField]
-	if !ok {
+	if !ok || userId == nil {
 		return factory.OidcCallback{}, fmt.Errorf("user id field '%s' not found in user info response", g.Addition.UserIDField)
 	}
+	userIDStr := strings.TrimSpace(fmt.Sprintf("%v", userId))
+	if userIDStr == "" || userIDStr == "<nil>" {
+		return factory.OidcCallback{}, fmt.Errorf("user id field '%s' is empty", g.Addition.UserIDField)
+	}
 
-	return factory.OidcCallback{UserId: fmt.Sprintf("%v", userId)}, nil
+	return factory.OidcCallback{UserId: userIDStr}, nil
 }
 func (g *Generic) Init() error {
 	g.stateCache = cache.New(time.Minute*5, time.Minute*10)

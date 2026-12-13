@@ -34,6 +34,7 @@ func registerPublicRoutes(r *gin.Engine) {
 	r.POST("/api/login", public_api.Login)
 	r.POST("/api/setup", public_api.Setup) // Web 端初始化设置（仅首次可用）
 	r.GET("/api/logout", public_api.Logout)
+	r.POST("/api/logout", public_api.Logout)
 	r.GET("/api/oauth", public_api.OAuth)
 	r.GET("/api/oauth_callback", public_api.OAuthCallback)
 	r.GET("/api/mjpeg_live", public_api.MjpegLiveHandler)

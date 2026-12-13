@@ -40,7 +40,7 @@ func VerifySensitive2FA(c *gin.Context) error {
 	if user.TwoFactor == "" {
 		return nil
 	}
-	code := get2FACode(c)
+	code := Extract2FACode(c)
 	if code == "" {
 		return err2FARequired()
 	}
@@ -54,7 +54,9 @@ func VerifySensitive2FA(c *gin.Context) error {
 	return nil
 }
 
-func get2FACode(c *gin.Context) string {
+// Extract2FACode extracts a TOTP verification code from context, headers, query params,
+// or JSON request body (bounded to 1 MiB and restored for downstream handlers).
+func Extract2FACode(c *gin.Context) string {
 	if code, ok := c.Get("2fa_code"); ok {
 		if codeString, ok := code.(string); ok && codeString != "" {
 			return codeString
@@ -66,15 +68,15 @@ func get2FACode(c *gin.Context) string {
 	if code := c.GetHeader("X-Two-Factor-Code"); code != "" {
 		return code
 	}
-	for _, key := range []string{"2fa_code", "two_factor_code", "otp"} {
+	for _, key := range []string{"2fa_code", "two_factor_code", "otp", "code"} {
 		if code := c.Query(key); code != "" {
 			return code
 		}
 	}
-	if c.Request.Body == nil || c.Request.Method == http.MethodGet {
+	if c.Request == nil || c.Request.Body == nil || c.Request.Method == http.MethodGet {
 		return ""
 	}
-	bodyBytes, err := io.ReadAll(c.Request.Body)
+	bodyBytes, err := io.ReadAll(io.LimitReader(c.Request.Body, 1<<20))
 	if err != nil {
 		return ""
 	}
@@ -86,7 +88,7 @@ func get2FACode(c *gin.Context) string {
 	if err := json.Unmarshal(bodyBytes, &body); err != nil {
 		return ""
 	}
-	for _, key := range []string{"2fa_code", "two_factor_code", "otp"} {
+	for _, key := range []string{"2fa_code", "two_factor_code", "otp", "code"} {
 		if value, ok := body[key].(string); ok && value != "" {
 			return value
 		}

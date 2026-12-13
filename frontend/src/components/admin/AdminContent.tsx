@@ -8,7 +8,7 @@
 import React, { lazy, Suspense } from "react";
 import { useSpaPathname } from "@/hooks/useSpaPathname";
 import AdminPanelBar from "@/components/admin/AdminPanelBar";
-import { AccountProvider } from "@/contexts/AccountContext";
+import { useTheme as useNextTheme } from "next-themes";
 import { Theme } from "@radix-ui/themes";
 import "@radix-ui/themes/styles.css";
 
@@ -36,6 +36,7 @@ const AboutPage = lazy(() => import("@/components/admin/pages/about"));
  */
 function AdminContent() {
   const pathname = useSpaPathname();
+  const { resolvedTheme } = useNextTheme();
 
   const renderContent = () => {
     // 路由分发逻辑
@@ -50,6 +51,7 @@ function AdminContent() {
       case "/admin/settings/site":
         return <SiteSettings />;
       case "/admin/settings/theme":
+      case "/admin/theme_managed":
         return <ThemeSettings />;
       case "/admin/settings/general":
         return <GeneralSettings />;
@@ -106,16 +108,14 @@ function AdminContent() {
   };
 
   return (
-    <Theme>
-      <AccountProvider>
-        <AdminPanelBar
-          content={
-            <Suspense fallback={<div className="p-6 text-muted-foreground">加载中...</div>}>
-              {renderContent()}
-            </Suspense>
-          }
-        />
-      </AccountProvider>
+    <Theme appearance={resolvedTheme === "dark" ? "dark" : "light"}>
+      <AdminPanelBar
+        content={
+          <Suspense fallback={<div className="p-6 text-muted-foreground">加载中...</div>}>
+            {renderContent()}
+          </Suspense>
+        }
+      />
     </Theme>
   );
 }

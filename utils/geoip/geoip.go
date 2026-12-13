@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"net"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -11,8 +12,34 @@ import (
 	"github.com/patrickmn/go-cache"
 )
 
-var CurrentProvider GeoIPService
-var geoCache *cache.Cache
+var (
+	providerMu      sync.RWMutex
+	CurrentProvider GeoIPService
+	geoCache        *cache.Cache
+)
+
+func getCurrentProvider() GeoIPService {
+	providerMu.RLock()
+	p := CurrentProvider
+	providerMu.RUnlock()
+	if p == nil {
+		return &EmptyProvider{}
+	}
+	return p
+}
+
+func setCurrentProvider(p GeoIPService) {
+	if p == nil {
+		p = &EmptyProvider{}
+	}
+	providerMu.Lock()
+	old := CurrentProvider
+	CurrentProvider = p
+	providerMu.Unlock()
+	if old != nil && old != p {
+		_ = old.Close()
+	}
+}
 
 type GeoInfo struct {
 	ISOCode string
@@ -57,21 +84,25 @@ func InitGeoIp() {
 		config.GeoIpProviderKey: "ipinfo",
 	})
 	if err != nil {
-		panic("Failed to get configuration for GeoIP: " + err.Error())
-	}
-	if !conf[config.GeoIpEnabledKey].(bool) {
+		slog.Error("Failed to get configuration for GeoIP: " + err.Error())
 		return
 	}
-	switch conf[config.GeoIpProviderKey].(string) {
+	enabled, _ := conf[config.GeoIpEnabledKey].(bool)
+	if !enabled {
+		setCurrentProvider(&EmptyProvider{})
+		return
+	}
+	providerKey, _ := conf[config.GeoIpProviderKey].(string)
+	switch providerKey {
 	case "mmdb":
 		NewCurrentProvider, err := NewMaxMindGeoIPService()
 		if err != nil {
 			slog.Error("Failed to initialize MaxMind GeoIP service: " + err.Error())
 		}
 		if NewCurrentProvider != nil {
-			CurrentProvider = NewCurrentProvider
+			setCurrentProvider(NewCurrentProvider)
 		} else {
-			CurrentProvider = &EmptyProvider{}
+			setCurrentProvider(&EmptyProvider{})
 			slog.Error("Failed to initialize MaxMind GeoIP service, using EmptyProvider instead.")
 		}
 	case "ip-api":
@@ -80,10 +111,10 @@ func InitGeoIp() {
 			slog.Error("Failed to initialize ip-api service: " + err.Error())
 		}
 		if NewCurrentProvider != nil {
-			CurrentProvider = NewCurrentProvider
+			setCurrentProvider(NewCurrentProvider)
 			slog.Info("Using ip-api.com as GeoIP provider.")
 		} else {
-			CurrentProvider = &EmptyProvider{}
+			setCurrentProvider(&EmptyProvider{})
 			slog.Info("Failed to initialize ip-api service, using EmptyProvider instead.")
 		}
 	case "geojs":
@@ -92,10 +123,10 @@ func InitGeoIp() {
 			slog.Error("Failed to initialize GeoJS service: " + err.Error())
 		}
 		if NewCurrentProvider != nil {
-			CurrentProvider = NewCurrentProvider
+			setCurrentProvider(NewCurrentProvider)
 			slog.Info("Using geojs.io as GeoIP provider.")
 		} else {
-			CurrentProvider = &EmptyProvider{}
+			setCurrentProvider(&EmptyProvider{})
 			slog.Info("Failed to initialize GeoJS service, using EmptyProvider instead.")
 		}
 	case "ipinfo":
@@ -104,36 +135,36 @@ func InitGeoIp() {
 			slog.Error("Failed to initialize IPInfo service: " + err.Error())
 		}
 		if NewCurrentProvider != nil {
-			CurrentProvider = NewCurrentProvider
+			setCurrentProvider(NewCurrentProvider)
 			slog.Info("Using ipinfo.io as GeoIP provider.")
 		} else {
-			CurrentProvider = &EmptyProvider{}
+			setCurrentProvider(&EmptyProvider{})
 			slog.Info("Failed to initialize IPInfo service, using EmptyProvider instead.")
 		}
 	default:
-		CurrentProvider = &EmptyProvider{}
+		setCurrentProvider(&EmptyProvider{})
 	}
 }
 
 func GetGeoInfo(ip net.IP) (*GeoInfo, error) {
-	providerName := CurrentProvider.Name()
+	provider := getCurrentProvider()
+	providerName := provider.Name()
 	cacheKey := providerName + ":" + ip.String()
 
 	if cachedInfo, found := geoCache.Get(cacheKey); found {
-		//log.Println("GeoIP cache hit for", cacheKey)
 		return cachedInfo.(*GeoInfo), nil
 	}
 
-	info, err := CurrentProvider.GetGeoInfo(ip)
+	info, err := provider.GetGeoInfo(ip)
 	if err == nil && info != nil {
-		//log.Println("GeoIP cache miss for", cacheKey)
 		geoCache.Set(cacheKey, info, cache.DefaultExpiration)
 	}
 	return info, err
 }
 
 func UpdateDatabase() error {
-	err := CurrentProvider.UpdateDatabase()
+	provider := getCurrentProvider()
+	err := provider.UpdateDatabase()
 	if err == nil {
 		geoCache.Flush()
 		slog.Info("GeoIP cache cleared due to database update.")

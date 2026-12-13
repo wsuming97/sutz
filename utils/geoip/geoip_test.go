@@ -2,6 +2,7 @@ package geoip_test
 
 import (
 	"net"
+	"path/filepath"
 	"testing"
 
 	"github.com/komari-monitor/komari/utils/geoip"
@@ -9,7 +10,16 @@ import (
 
 // 测试GeoIP数据库的初始化和更新功能
 func TestMmdb(t *testing.T) {
-	geoip.CurrentProvider, _ = geoip.NewMaxMindGeoIPService()
+	origPath := geoip.GeoIpFilePath
+	geoip.GeoIpFilePath = filepath.Join(t.TempDir(), "GeoLite2-Country.mmdb")
+	defer func() { geoip.GeoIpFilePath = origPath }()
+
+	svc, err := geoip.NewMaxMindGeoIPService()
+	if err != nil {
+		t.Fatalf("NewMaxMindGeoIPService failed: %v", err)
+	}
+	defer svc.Close()
+	geoip.CurrentProvider = svc
 	testIpAddr(t)
 }
 func TestIpApi(t *testing.T) {

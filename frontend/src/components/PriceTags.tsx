@@ -3,6 +3,7 @@ import { Flex } from "@/components/ui/flex";
 import { cn } from "@/lib/utils";
 import { useTranslation } from "react-i18next";
 import { parseExpiryDiffDays } from "@/utils/dateHelper";
+import { formatBillingCycleLabel } from "@/utils/unitHelper";
 
 const tagColors: BadgeColor[] = [
   "ruby",
@@ -77,13 +78,7 @@ const PriceTags = ({
     className
   );
 
-  if (price == 0) {
-    return (
-      <Flex {...props} gap={gap} wrap={wrap} className={containerClassName}>
-        <CustomTags tags={tags} compact={compact} maxVisible={maxCustomTags} />
-      </Flex>
-    );
-  }
+  const diffDays = price != 0 ? parseExpiryDiffDays(expired_at) : null;
 
   return (
     <Flex {...props} gap={gap} wrap={wrap} className={containerClassName}>
@@ -115,66 +110,39 @@ const PriceTags = ({
         </Badge>
       )}
 
-      <Badge color="iris" variant="outline" className={badgeClassName}>
-        <label className={labelClassName}>
-          {price == -1 ? t("common.free") : `${currency}${price}`}/
-          {(() => {
-            if (billing_cycle >= 27 && billing_cycle <= 32) {
-              return t("common.monthly");
-            } else if (billing_cycle >= 87 && billing_cycle <= 95) {
-              return t("common.quarterly");
-            } else if (billing_cycle >= 175 && billing_cycle <= 185) {
-              return t("common.semi_annual");
-            } else if (billing_cycle >= 360 && billing_cycle <= 370) {
-              return t("common.annual");
-            } else if (billing_cycle >= 720 && billing_cycle <= 750) {
-              return t("common.biennial");
-            } else if (billing_cycle >= 1080 && billing_cycle <= 1150) {
-              return t("common.triennial");
-            } else if (billing_cycle >= 1800 && billing_cycle <= 1850) {
-              return t("common.quinquennial");
-            } else if (billing_cycle == -1) {
-              return t("common.once");
-            } else {
-              return `${billing_cycle} ${t("nodeCard.time_day")}`;
+      {price != 0 && (
+        <>
+          <Badge color="iris" variant="outline" className={badgeClassName}>
+            <label className={labelClassName}>
+              {price == -1 ? t("common.free") : `${currency}${price}`}/
+              {formatBillingCycleLabel(billing_cycle, t)}
+            </label>
+          </Badge>
+          <Badge
+            color={
+              diffDays === null
+                ? "green"
+                : diffDays <= 7
+                  ? "red"
+                  : diffDays <= 15
+                    ? "orange"
+                    : "green"
             }
-          })()}
-        </label>
-      </Badge>
-      <Badge
-        color={(() => {
-          const diffDays = parseExpiryDiffDays(expired_at);
-          if (diffDays === null) return "green";
-          if (diffDays <= 0 || diffDays <= 7) {
-            return "red";
-          } else if (diffDays <= 15) {
-            return "orange";
-          } else {
-            return "green";
-          }
-        })()}
-        variant="outline"
-        className={badgeClassName}
-      >
-        <label className={labelClassName}>
-          {(() => {
-            const diffDays = parseExpiryDiffDays(expired_at);
-            if (diffDays === null) {
-              return t("common.long_term");
-            }
-            if (diffDays <= 0) {
-              return t("common.expired");
-            } else if (diffDays > 36500) {
-              // 100 years approximately
-              return t("common.long_term");
-            } else {
-              return t("common.expired_in", {
-                days: diffDays,
-              });
-            }
-          })()}
-        </label>
-      </Badge>
+            variant="outline"
+            className={badgeClassName}
+          >
+            <label className={labelClassName}>
+              {diffDays === null
+                ? t("common.long_term")
+                : diffDays <= 0
+                  ? t("common.expired")
+                  : diffDays > 36500
+                    ? t("common.long_term")
+                    : t("common.expired_in", { days: diffDays })}
+            </label>
+          </Badge>
+        </>
+      )}
       <CustomTags tags={tags} compact={compact} maxVisible={maxCustomTags} />
     </Flex>
   );

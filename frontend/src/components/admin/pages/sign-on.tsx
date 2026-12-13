@@ -6,13 +6,14 @@ import {
   SettingCardShortTextInput,
   SettingCardSwitch,
 } from "@/components/admin/SettingCard";
-import { updateSettingsWithToast, useSettings } from "@/lib/api";
+import { updateSettingsWithToast, useSettings, type SettingsResponse } from "@/lib/api";
 import { Button, Text } from "@radix-ui/themes";
 import { useTranslation } from "react-i18next";
 import Loading from "@/components/loading";
 import React from "react";
 import { renderProviderInputs } from "@/utils/renderProviders";
 import { toast } from "sonner";
+import { generateSecureKey } from "@/utils/unitHelper";
 
 export default function SignOnSettings() {
   const { t } = useTranslation();
@@ -50,7 +51,7 @@ export default function SignOnSettings() {
   React.useEffect(() => {
     if (!currentProvider) return;
     setProviderLoading(true);
-    fetch(`/api/admin/settings/oidc?provider=${currentProvider}`)
+    fetch(`/api/admin/settings/oidc?provider=${encodeURIComponent(currentProvider)}`)
       .then((res) => res.json())
       .then((data) => {
         if (data.status === "success" && data.data) {
@@ -143,27 +144,17 @@ export default function SignOnSettings() {
         t,
       })}
       <SettingCardLabel>API Key</SettingCardLabel>
-      <ApiCard />
+      <ApiCard settings={settings} />
     </div>
   );
 }
 
-const ApiCard = () => {
-  const { settings } = useSettings();
+const ApiCard = ({ settings }: { settings: SettingsResponse }) => {
   const { t } = useTranslation();
   const [apiValues, setApiValues] = React.useState<string>(settings?.api_key || "");
 
-  const generateRandomString = () => {
-    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-    let result = 'komari-';
-    for (let i = 0; i < 32; i++) {
-      result += chars.charAt(Math.floor(Math.random() * chars.length));
-    }
-    return result;
-  };
-
   const handleGenerateApiKey = () => {
-    const newApiKey = generateRandomString();
+    const newApiKey = generateSecureKey(32, "komari-");
     setApiValues(newApiKey);
   };
 

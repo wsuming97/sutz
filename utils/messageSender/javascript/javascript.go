@@ -1,21 +1,55 @@
 package javascript
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/dop251/goja"
-	"github.com/dop251/goja_nodejs/require"
 	"github.com/komari-monitor/komari/database/models"
 	"github.com/komari-monitor/komari/utils/messageSender/factory"
 )
 
+const defaultJSExecTimeout = 30 * time.Second
+
 type JavaScriptSender struct {
 	Addition
+	// ExecTimeout overrides the default 30s script execution timeout when > 0 (useful in tests).
+	ExecTimeout time.Duration
+
+	mu          sync.RWMutex
+	program     *goja.Program
+	noopProgram *goja.Program
+}
+
+type jsExecRuntime struct {
 	vm          *goja.Runtime
 	noopProgram *goja.Program
+	callbacks   chan func()
+	done        chan struct{}
+	ctx         context.Context
+	allowPriv   bool
+}
+
+func (r *jsExecRuntime) enqueue(fn func()) {
+	select {
+	case r.callbacks <- fn:
+	case <-r.done:
+	case <-r.ctx.Done():
+	}
+}
+
+func (r *jsExecRuntime) runMicrotasks() {
+	if r.noopProgram != nil {
+		_, _ = r.vm.RunProgram(r.noopProgram)
+		return
+	}
+	_, _ = r.vm.RunString("void 0")
 }
 
 func (j *JavaScriptSender) GetName() string {
@@ -26,245 +60,234 @@ func (j *JavaScriptSender) GetConfiguration() factory.Configuration {
 	return &j.Addition
 }
 
+func (j *JavaScriptSender) execTimeout() time.Duration {
+	if j.ExecTimeout > 0 {
+		return j.ExecTimeout
+	}
+	return defaultJSExecTimeout
+}
+
+func allowPrivateNetworkForJS() bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv("KOMARI_JS_ALLOW_PRIVATE_NET")), "true")
+}
+
 func (j *JavaScriptSender) Init() error {
-	if j.Addition.Script == "" {
+	if strings.TrimSpace(j.Addition.Script) == "" {
 		return errors.New("JavaScript script is empty")
 	}
 
-	// 创建 JavaScript 运行时
-	j.vm = goja.New()
-
-	// 预编译一个 no-op 程序,用于驱动微任务队列
-	prog, errc := goja.Compile("noop.js", "void 0", false)
-	if errc == nil {
-		j.noopProgram = prog
-	}
-
-	// 设置 require 支持
-	new(require.Registry).Enable(j.vm)
-
-	// 注入全局对象和函数
-	j.setupGlobals()
-
-	// 加载用户脚本
-	_, err := j.vm.RunString(j.Addition.Script)
+	// Pre-compile script and no-op program once; validate syntax & sendMessage existence in a short-lived VM.
+	prog, err := goja.Compile("notification.js", j.Addition.Script, false)
 	if err != nil {
-		return fmt.Errorf("failed to load JavaScript script: %v", err)
+		return fmt.Errorf("failed to compile JavaScript script: %w", err)
 	}
+	noopProg, _ := goja.Compile("noop.js", "void 0", false)
 
-	// 验证 sendMessage 函数是否存在
-	sendMessage := j.vm.Get("sendMessage")
+	ctx, cancel := context.WithTimeout(context.Background(), j.execTimeout())
+	defer cancel()
+
+	rt, err := j.newRuntime(ctx, prog, noopProg)
+	if err != nil {
+		return err
+	}
+	defer close(rt.done)
+
+	sendMessage := rt.vm.Get("sendMessage")
 	if sendMessage == nil || goja.IsUndefined(sendMessage) {
 		return errors.New("sendMessage function not defined in script")
 	}
-
-	// 验证是否可调用
 	if _, ok := goja.AssertFunction(sendMessage); !ok {
 		return errors.New("sendMessage is not a function")
 	}
 
-	// sendEvent 函数是可选的,不强制要求存在
-
+	j.mu.Lock()
+	j.program = prog
+	j.noopProgram = noopProg
+	j.mu.Unlock()
 	return nil
 }
 
 func (j *JavaScriptSender) Destroy() error {
-	if j.vm != nil {
-		j.vm = nil
-	}
+	j.mu.Lock()
+	j.program = nil
+	j.noopProgram = nil
+	j.mu.Unlock()
 	return nil
 }
 
-func (j *JavaScriptSender) SendTextMessage(message, title string) error {
-	if j.vm == nil {
-		if err := j.Init(); err != nil {
-			return err
-		}
+func (j *JavaScriptSender) newRuntime(ctx context.Context, prog, noopProg *goja.Program) (*jsExecRuntime, error) {
+	vm := goja.New()
+	rt := &jsExecRuntime{
+		vm:          vm,
+		noopProgram: noopProg,
+		callbacks:   make(chan func(), 64),
+		done:        make(chan struct{}),
+		ctx:         ctx,
+		allowPriv:   allowPrivateNetworkForJS(),
 	}
 
-	// 获取 sendMessage 函数
-	sendMessageFunc, ok := goja.AssertFunction(j.vm.Get("sendMessage"))
-	if !ok {
-		return errors.New("sendMessage is not a callable function")
-	}
+	// Do NOT enable require.Registry (prevents local filesystem reads via require()).
+	rt.setupGlobals()
 
-	// 调用 sendMessage 函数
-	resultChan := make(chan error, 1)
-	timeoutChan := time.After(30 * time.Second)
-
+	// Watchdog interrupts infinite loops cleanly on context timeout/cancellation.
 	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				resultChan <- fmt.Errorf("JavaScript panic: %v", r)
-			}
-		}()
-
-		result, err := sendMessageFunc(goja.Undefined(), j.vm.ToValue(message), j.vm.ToValue(title))
-		if err != nil {
-			resultChan <- fmt.Errorf("JavaScript error: %v", err)
-			return
-		}
-
-		// 处理 Promise 返回值
-		if promise, ok := result.Export().(*goja.Promise); ok {
-			// 等待 Promise 完成
-			ticker := time.NewTicker(50 * time.Millisecond)
-			defer ticker.Stop()
-
-			for {
-				select {
-				case <-timeoutChan:
-					resultChan <- errors.New("JavaScript execution timeout")
-					return
-				case <-ticker.C:
-					// 运行微任务以处理 Promise 回调
-					j.runMicrotasks()
-
-					state := promise.State()
-					if state == goja.PromiseStateFulfilled {
-						// Promise 成功完成,检查返回值
-						promiseResult := promise.Result()
-						if !promiseResult.ToBoolean() {
-							resultChan <- errors.New("sendMessage returned false")
-						} else {
-							resultChan <- nil
-						}
-						return
-					} else if state == goja.PromiseStateRejected {
-						// Promise 被拒绝
-						resultChan <- fmt.Errorf("Promise rejected: %v", promise.Result())
-						return
-					}
-					// state == goja.PromiseStatePending, 继续等待
-				}
-			}
-		} else {
-			// 处理布尔或其他返回值
-			if result.ToBoolean() {
-				resultChan <- nil
-			} else {
-				resultChan <- errors.New("sendMessage returned false")
-			}
+		select {
+		case <-ctx.Done():
+			vm.Interrupt("JavaScript execution timeout")
+		case <-rt.done:
 		}
 	}()
 
-	select {
-	case err := <-resultChan:
-		return err
-	case <-timeoutChan:
-		return errors.New("JavaScript execution timeout after 30 seconds")
+	if _, err := vm.RunProgram(prog); err != nil {
+		close(rt.done)
+		return nil, fmt.Errorf("failed to load JavaScript script: %w", err)
 	}
+	return rt, nil
+}
+
+func (j *JavaScriptSender) ensureCompiled() (*goja.Program, *goja.Program, error) {
+	j.mu.RLock()
+	prog := j.program
+	noop := j.noopProgram
+	j.mu.RUnlock()
+	if prog != nil {
+		return prog, noop, nil
+	}
+	if err := j.Init(); err != nil {
+		return nil, nil, err
+	}
+	j.mu.RLock()
+	prog = j.program
+	noop = j.noopProgram
+	j.mu.RUnlock()
+	return prog, noop, nil
+}
+
+func (j *JavaScriptSender) runFunction(fnName string, argsBuilder func(vm *goja.Runtime) []goja.Value) error {
+	prog, noop, err := j.ensureCompiled()
+	if err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), j.execTimeout())
+	defer cancel()
+
+	rt, err := j.newRuntime(ctx, prog, noop)
+	if err != nil {
+		return err
+	}
+	defer close(rt.done)
+
+	fnVal := rt.vm.Get(fnName)
+	fn, ok := goja.AssertFunction(fnVal)
+	if !ok {
+		return fmt.Errorf("%s is not a callable function", fnName)
+	}
+
+	var result goja.Value
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				err = fmt.Errorf("JavaScript panic: %v", r)
+			}
+		}()
+		result, err = fn(goja.Undefined(), argsBuilder(rt.vm)...)
+	}()
+	if err != nil {
+		var interrupted *goja.InterruptedError
+		if errors.As(err, &interrupted) || ctx.Err() != nil {
+			return errors.New("JavaScript execution timeout")
+		}
+		return fmt.Errorf("JavaScript error: %w", err)
+	}
+
+	// Single-goroutine event loop for Promise resolution (zero concurrent access to rt.vm).
+	if promise, ok := result.Export().(*goja.Promise); ok {
+		ticker := time.NewTicker(10 * time.Millisecond)
+		defer ticker.Stop()
+
+		for {
+			rt.runMicrotasks()
+			switch promise.State() {
+			case goja.PromiseStateFulfilled:
+				if !promise.Result().ToBoolean() {
+					return fmt.Errorf("%s returned false", fnName)
+				}
+				return nil
+			case goja.PromiseStateRejected:
+				return fmt.Errorf("Promise rejected: %v", promise.Result())
+			}
+
+			select {
+			case cb := <-rt.callbacks:
+				func() {
+					defer func() {
+						_ = recover()
+					}()
+					cb()
+				}()
+			case <-ticker.C:
+			case <-ctx.Done():
+				return errors.New("JavaScript execution timeout")
+			}
+		}
+	}
+
+	if result.ToBoolean() {
+		return nil
+	}
+	return fmt.Errorf("%s returned false", fnName)
+}
+
+func (j *JavaScriptSender) SendTextMessage(message, title string) error {
+	return j.runFunction("sendMessage", func(vm *goja.Runtime) []goja.Value {
+		return []goja.Value{vm.ToValue(message), vm.ToValue(title)}
+	})
 }
 
 func (j *JavaScriptSender) SendEvent(event models.EventMessage) error {
-	if j.vm == nil {
-		if err := j.Init(); err != nil {
-			return err
-		}
+	prog, noop, err := j.ensureCompiled()
+	if err != nil {
+		return err
 	}
 
-	// 检查是否定义了 sendEvent 函数
-	sendEventValue := j.vm.Get("sendEvent")
-	if sendEventValue == nil || goja.IsUndefined(sendEventValue) {
-		// 如果没有定义 sendEvent,则回退到使用 SendTextMessage
+	// Check if sendEvent is defined in a quick probe or fall back to SendTextMessage.
+	ctx, cancel := context.WithTimeout(context.Background(), j.execTimeout())
+	defer cancel()
+
+	rt, err := j.newRuntime(ctx, prog, noop)
+	if err != nil {
+		return err
+	}
+	sendEventVal := rt.vm.Get("sendEvent")
+	_, hasSendEvent := goja.AssertFunction(sendEventVal)
+	close(rt.done)
+
+	if !hasSendEvent {
 		return j.fallbackToTextMessage(event)
 	}
 
-	sendEventFunc, ok := goja.AssertFunction(sendEventValue)
-	if !ok {
-		// 如果 sendEvent 不是函数,回退到 SendTextMessage
-		return j.fallbackToTextMessage(event)
-	}
-
-	// 将 EventMessage 转换为 JavaScript 对象
 	eventJSON, err := json.Marshal(event)
 	if err != nil {
-		return fmt.Errorf("failed to marshal event: %v", err)
+		return fmt.Errorf("failed to marshal event: %w", err)
 	}
-
 	var eventMap map[string]interface{}
 	if err := json.Unmarshal(eventJSON, &eventMap); err != nil {
-		return fmt.Errorf("failed to unmarshal event: %v", err)
+		return fmt.Errorf("failed to unmarshal event: %w", err)
 	}
 
-	// 调用 sendEvent 函数
-	resultChan := make(chan error, 1)
-	timeoutChan := time.After(30 * time.Second)
-
-	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				resultChan <- fmt.Errorf("JavaScript panic: %v", r)
-			}
-		}()
-
-		result, err := sendEventFunc(goja.Undefined(), j.vm.ToValue(eventMap))
-		if err != nil {
-			resultChan <- fmt.Errorf("JavaScript error: %v", err)
-			return
-		}
-
-		// 处理 Promise 返回值
-		if promise, ok := result.Export().(*goja.Promise); ok {
-			// 等待 Promise 完成
-			ticker := time.NewTicker(10 * time.Millisecond)
-			defer ticker.Stop()
-
-			for {
-				select {
-				case <-timeoutChan:
-					resultChan <- errors.New("JavaScript execution timeout")
-					return
-				case <-ticker.C:
-					// 运行微任务以处理 Promise 回调
-					j.runMicrotasks()
-
-					state := promise.State()
-					if state == goja.PromiseStateFulfilled {
-						// Promise 成功完成,检查返回值
-						promiseResult := promise.Result()
-						if !promiseResult.ToBoolean() {
-							resultChan <- errors.New("sendEvent returned false")
-						} else {
-							resultChan <- nil
-						}
-						return
-					} else if state == goja.PromiseStateRejected {
-						// Promise 被拒绝
-						resultChan <- fmt.Errorf("Promise rejected: %v", promise.Result())
-						return
-					}
-					// state == goja.PromiseStatePending, 继续等待
-				}
-			}
-		} else {
-			// 处理布尔或其他返回值
-			if result.ToBoolean() {
-				resultChan <- nil
-			} else {
-				resultChan <- errors.New("sendEvent returned false")
-			}
-		}
-	}()
-
-	select {
-	case err := <-resultChan:
-		return err
-	case <-timeoutChan:
-		return errors.New("JavaScript execution timeout after 30 seconds")
-	}
+	return j.runFunction("sendEvent", func(vm *goja.Runtime) []goja.Value {
+		return []goja.Value{vm.ToValue(eventMap)}
+	})
 }
 
-// fallbackToTextMessage 当没有定义 sendEvent 时,回退到使用文本消息格式
 func (j *JavaScriptSender) fallbackToTextMessage(event models.EventMessage) error {
-	// 构建简单的文本消息
 	message := fmt.Sprintf("%s%s%s\nEvent: %s\nMessage: %s\nTime: %s",
 		event.Emoji, event.Emoji, event.Emoji,
 		event.Event,
 		event.Message,
 		event.Time.Format(time.RFC3339))
 
-	// 添加客户端信息
 	if len(event.Clients) > 0 {
 		clientNames := make([]string, 0, len(event.Clients))
 		for _, c := range event.Clients {
@@ -285,23 +308,9 @@ func (j *JavaScriptSender) fallbackToTextMessage(event models.EventMessage) erro
 	return j.SendTextMessage(message, event.Event)
 }
 
-// runMicrotasks 安全地推动 goja 的微任务队列(例如 Promise 回调)
-func (j *JavaScriptSender) runMicrotasks() {
-	if j.vm == nil {
-		return
-	}
-	if j.noopProgram != nil {
-		_, _ = j.vm.RunProgram(j.noopProgram)
-		return
-	}
-	// 兜底: 直接运行一段 no-op 代码
-	_, _ = j.vm.RunString("void 0")
-}
-
-func (j *JavaScriptSender) setupGlobals() {
-	// 注入 console.log
-	console := j.vm.NewObject()
-	console.Set("log", func(call goja.FunctionCall) goja.Value {
+func (r *jsExecRuntime) setupGlobals() {
+	console := r.vm.NewObject()
+	_ = console.Set("log", func(call goja.FunctionCall) goja.Value {
 		var args []interface{}
 		for _, arg := range call.Arguments {
 			args = append(args, arg.Export())
@@ -309,7 +318,7 @@ func (j *JavaScriptSender) setupGlobals() {
 		fmt.Println(args...)
 		return goja.Undefined()
 	})
-	console.Set("error", func(call goja.FunctionCall) goja.Value {
+	_ = console.Set("error", func(call goja.FunctionCall) goja.Value {
 		fmt.Print("Error: ")
 		for i, arg := range call.Arguments {
 			if i > 0 {
@@ -320,35 +329,43 @@ func (j *JavaScriptSender) setupGlobals() {
 		fmt.Println()
 		return goja.Undefined()
 	})
-	j.vm.Set("console", console)
+	_ = r.vm.Set("console", console)
+	_ = r.vm.Set("fetch", r.createFetchFunction())
+	_ = r.vm.Set("XMLHttpRequest", r.createXHRConstructor())
 
-	// 注入 fetch API
-	j.vm.Set("fetch", j.createFetchFunction())
-
-	// 注入 XMLHttpRequest (xhr)
-	j.vm.Set("XMLHttpRequest", j.createXHRConstructor())
-
-	// 注入 setTimeout
-	j.vm.Set("setTimeout", func(call goja.FunctionCall) goja.Value {
+	_ = r.vm.Set("setTimeout", func(call goja.FunctionCall) goja.Value {
+		if len(call.Arguments) < 1 {
+			return goja.Undefined()
+		}
 		callback := call.Argument(0)
-		delay := call.Argument(1).ToInteger()
-
+		var delay int64
+		if len(call.Arguments) > 1 {
+			delay = call.Argument(1).ToInteger()
+			if delay < 0 {
+				delay = 0
+			}
+			if delay > 30000 {
+				delay = 30000
+			}
+		}
+		fn, ok := goja.AssertFunction(callback)
+		if !ok {
+			return goja.Undefined()
+		}
 		go func() {
-			time.Sleep(time.Duration(delay) * time.Millisecond)
-			if fn, ok := goja.AssertFunction(callback); ok {
-				fn(goja.Undefined())
+			timer := time.NewTimer(time.Duration(delay) * time.Millisecond)
+			defer timer.Stop()
+			select {
+			case <-timer.C:
+				r.enqueue(func() {
+					_, _ = fn(goja.Undefined())
+				})
+			case <-r.done:
+			case <-r.ctx.Done():
 			}
 		}()
-
 		return goja.Undefined()
 	})
-
-	// 注入 Promise 构造函数
-	j.vm.RunString(`
-		if (typeof Promise === 'undefined') {
-			// Promise polyfill 会由 goja 自动提供
-		}
-	`)
 }
 
 func init() {
@@ -357,5 +374,4 @@ func init() {
 	})
 }
 
-// 确保实现了 IMessageSender 接口
 var _ factory.IMessageSender = (*JavaScriptSender)(nil)

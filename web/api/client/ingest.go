@@ -25,7 +25,7 @@ func ingestReport(uuid string, report v1.Report, protocolVersion int, markPresen
 	agent_runtime.SetLatestReport(uuid, &savedReport)
 	agent_runtime.SetClientProtocolVersion(uuid, protocolVersion)
 	if markPresence {
-		refreshPostPresence(uuid)
+		refreshPostPresence(uuid, protocolVersion)
 	}
 	return nil
 }

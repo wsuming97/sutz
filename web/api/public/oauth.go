@@ -2,7 +2,7 @@ package public
 
 import (
 	"fmt"
-	"slices"
+	"net/http"
 
 	"github.com/gin-gonic/gin"
 	"github.com/komari-monitor/komari/database/accounts"
@@ -12,45 +12,60 @@ import (
 	"github.com/komari-monitor/komari/web/oauth"
 )
 
+func setOAuthCookie(c *gin.Context, name, value string, maxAge int) {
+	http.SetCookie(c.Writer, &http.Cookie{
+		Name:     name,
+		Value:    value,
+		Path:     "/",
+		MaxAge:   maxAge,
+		Secure:   utils.GetScheme(c) == "https",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
 // /api/oauth
 func OAuth(c *gin.Context) {
 	OAuthEnabled, _ := config.GetAs[bool](config.OAuthEnabledKey, false)
 	if !OAuthEnabled {
-		c.JSON(403, gin.H{"status": "error", "error": "OAuth is not enabled"})
+		c.JSON(http.StatusForbidden, gin.H{"status": "error", "error": "OAuth is not enabled"})
+		return
+	}
+	provider := oauth.CurrentProvider()
+	if provider == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"status": "error", "error": "OAuth provider is not configured"})
 		return
 	}
 
-	authURL, state := oauth.CurrentProvider().GetAuthorizationURL(utils.GetCallbackURL(c))
+	authURL, state := provider.GetAuthorizationURL(utils.GetCallbackURL(c))
+	if authURL == "" || state == "" {
+		c.JSON(http.StatusInternalServerError, gin.H{"status": "error", "error": "Failed to generate OAuth authorization URL"})
+		return
+	}
 
-	c.SetCookie("oauth_state", state, 3600, "/", "", false, true)
-
-	c.Redirect(302, authURL)
+	setOAuthCookie(c, "oauth_state", state, 600)
+	c.Redirect(http.StatusFound, authURL)
 }
 
 // /api/oauth_callback
 func OAuthCallback(c *gin.Context) {
+	OAuthEnabled, _ := config.GetAs[bool](config.OAuthEnabledKey, false)
+	if !OAuthEnabled {
+		c.JSON(http.StatusForbidden, gin.H{"status": "error", "error": "OAuth is not enabled"})
+		return
+	}
+	provider := oauth.CurrentProvider()
+	if provider == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"status": "error", "error": "OAuth provider is not configured"})
+		return
+	}
 
-	// 验证state防止CSRF攻击
+	// 严格验证 state 防止 CSRF 攻击（包括 QQ 在内的所有提供商）
 	state, _ := c.Cookie("oauth_state")
-	c.SetCookie("oauth_state", "", -1, "/", "", false, true)
-
-	// 获取当前OAuth提供商名称
-	providerName := oauth.CurrentProvider().GetName()
-
-	providersSkipStateCheck := []string{"qq"}
-	if slices.Contains(providersSkipStateCheck, providerName) {
-		// 对于QQ登录，由于是通过QQ聚合登录平台中转，state可能会不匹配
-		// 但我们仍然需要验证state的存在性（不能是空的）
-		if state == "" {
-			c.JSON(400, gin.H{"status": "error", "error": "Invalid state"})
-			return
-		}
-	} else {
-		// 对于其他提供商，严格验证state匹配
-		if state == "" || state != c.Query("state") {
-			c.JSON(400, gin.H{"status": "error", "error": "Invalid state"})
-			return
-		}
+	setOAuthCookie(c, "oauth_state", "", -1)
+	if state == "" || state != c.Query("state") {
+		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "error": "Invalid state"})
+		return
 	}
 
 	queries := make(map[string]string)
@@ -59,43 +74,54 @@ func OAuthCallback(c *gin.Context) {
 			queries[key] = values[0]
 		}
 	}
-	oidcUser, err := oauth.CurrentProvider().OnCallback(c, state, queries, utils.GetCallbackURL(c))
+	oidcUser, err := provider.OnCallback(c, state, queries, utils.GetCallbackURL(c))
 	if err != nil {
-		c.JSON(500, gin.H{"status": "error", "error": "Failed to get user info: " + err.Error()})
+		auditlog.EventLog("error", "OAuth callback failed: "+err.Error())
+		c.JSON(http.StatusInternalServerError, gin.H{"status": "error", "error": "Failed to authenticate with OAuth provider"})
+		return
+	}
+	if oidcUser.UserId == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "error": "OAuth provider returned empty user ID"})
 		return
 	}
 
 	// ID作为SSO ID
-	sso_id := fmt.Sprintf("%s_%s", oauth.CurrentProvider().GetName(), oidcUser.UserId)
+	ssoID := fmt.Sprintf("%s_%s", provider.GetName(), oidcUser.UserId)
 
 	// 如果cookie中有binding_external_account，说明是绑定外部账号
-	// 否则是登录
 	uuid, _ := c.Cookie("binding_external_account")
-	c.SetCookie("binding_external_account", "", -1, "/", "", false, true)
+	setOAuthCookie(c, "binding_external_account", "", -1)
 	if uuid != "" {
-		// 绑定外部账号
 		session, _ := c.Cookie("session_token")
 		user, err := accounts.GetUserBySession(session)
 		if err != nil || user.UUID != uuid {
-			c.JSON(500, gin.H{"status": "error", "message": "Binding failed"})
+			c.JSON(http.StatusUnauthorized, gin.H{"status": "error", "message": "Binding failed"})
 			return
 		}
-		err = accounts.BindingExternalAccount(user.UUID, sso_id)
-		if err != nil {
-			c.JSON(500, gin.H{"status": "error", "message": "Binding failed"})
+		if err := accounts.BindingExternalAccount(user.UUID, ssoID); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"status": "error", "message": "Binding failed"})
 			return
 		}
-		auditlog.Log(c.ClientIP(), user.UUID, "bound external account (OAuth)"+fmt.Sprintf(",sso_id: %s", sso_id), "login")
-		c.Redirect(302, "/admin")
+		auditlog.Log(c.ClientIP(), user.UUID, "bound external account (OAuth), sso_id: "+ssoID, "login")
+		c.Redirect(http.StatusFound, "/admin")
 		return
 	}
 
 	// 尝试获取用户
-	user, err := accounts.GetUserBySSO(sso_id)
+	user, err := accounts.GetUserBySSO(ssoID)
 	if err != nil {
-		c.JSON(401, gin.H{
+		c.JSON(http.StatusUnauthorized, gin.H{
 			"status":  "error",
 			"message": "please log in and bind your external account first.",
+		})
+		return
+	}
+
+	// 若账号已启用 2FA，禁止 OAuth 直接绕过 2FA 签发会话
+	if user.TwoFactor != "" {
+		c.JSON(http.StatusUnauthorized, gin.H{
+			"status":  "error",
+			"message": "2FA is enabled on this account; OAuth login cannot bypass 2FA verification",
 		})
 		return
 	}
@@ -103,12 +129,11 @@ func OAuthCallback(c *gin.Context) {
 	// 创建会话
 	session, err := accounts.CreateSession(user.UUID, sessionCookieMaxAge, c.Request.UserAgent(), c.ClientIP(), "oauth")
 	if err != nil {
-		c.JSON(500, gin.H{"status": "error", "message": err.Error()})
+		c.JSON(http.StatusInternalServerError, gin.H{"status": "error", "message": err.Error()})
 		return
 	}
 
-	// 设置cookie并返回
 	setSessionCookie(c, session, sessionCookieMaxAge)
 	auditlog.Log(c.ClientIP(), user.UUID, "logged in (OAuth)", "login")
-	c.Redirect(302, "/admin")
+	c.Redirect(http.StatusFound, "/admin")
 }

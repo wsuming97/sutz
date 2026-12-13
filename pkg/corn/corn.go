@@ -40,13 +40,39 @@ type cronSchedule struct {
 }
 
 func (s cronSchedule) Next(t time.Time) time.Time {
+	loc := t.Location()
 	next := t.Truncate(time.Second).Add(time.Second)
 	limit := next.Add(366 * 24 * time.Hour)
+
 	for next.Before(limit) {
-		if s.match(next) {
-			return next
+		// Advance month if current month is not allowed.
+		if _, ok := s.months[int(next.Month())]; !ok {
+			next = time.Date(next.Year(), next.Month()+1, 1, 0, 0, 0, 0, loc)
+			continue
 		}
-		next = next.Add(time.Second)
+		// Advance day if day-of-month or day-of-week is not allowed.
+		_, okDom := s.dom[next.Day()]
+		_, okDow := s.dow[int(next.Weekday())]
+		if !okDom || !okDow {
+			next = time.Date(next.Year(), next.Month(), next.Day()+1, 0, 0, 0, 0, loc)
+			continue
+		}
+		// Advance hour if current hour is not allowed.
+		if _, ok := s.hours[next.Hour()]; !ok {
+			next = time.Date(next.Year(), next.Month(), next.Day(), next.Hour()+1, 0, 0, 0, loc)
+			continue
+		}
+		// Advance minute if current minute is not allowed.
+		if _, ok := s.minutes[next.Minute()]; !ok {
+			next = time.Date(next.Year(), next.Month(), next.Day(), next.Hour(), next.Minute()+1, 0, 0, loc)
+			continue
+		}
+		// Advance second if current second is not allowed.
+		if _, ok := s.seconds[next.Second()]; !ok {
+			next = next.Add(time.Second)
+			continue
+		}
+		return next
 	}
 	return time.Time{}
 }

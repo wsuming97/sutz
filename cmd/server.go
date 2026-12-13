@@ -14,6 +14,7 @@ import (
 	"github.com/komari-monitor/komari/cmd/flags"
 	"github.com/komari-monitor/komari/pkg/corn"
 	"github.com/komari-monitor/komari/web/api"
+	"github.com/komari-monitor/komari/web/api/admin"
 
 	"github.com/komari-monitor/komari/database"
 	"github.com/komari-monitor/komari/database/accounts"
@@ -78,11 +79,11 @@ func RunServer() {
 				t = "github"
 			}
 			oidcProvider, err := database.GetOidcConfigByName(t)
-			if err != nil {
+			if err != nil || oidcProvider == nil {
 				log.Printf("Failed to get OIDC provider config: %v", err)
-			} else {
-				log.Printf("Using %s as OIDC provider", oidcProvider.Name)
+				return
 			}
+			log.Printf("Using %s as OIDC provider", oidcProvider.Name)
 			err = oauth.LoadProvider(oidcProvider.Name, oidcProvider.Addition)
 			if err != nil {
 				auditlog.EventLog("error", fmt.Sprintf("Failed to load OIDC provider: %v", err))
@@ -123,9 +124,21 @@ func RunServer() {
 	router.Register(r)
 
 	srv := &http.Server{
-		Addr:    flags.Listen,
-		Handler: r,
+		Addr:              flags.Listen,
+		Handler:           r,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 	}
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, os.Interrupt, syscall.SIGTERM)
+	admin.SetRestartTrigger(func() {
+		select {
+		case quit <- syscall.SIGTERM:
+		default:
+		}
+	})
+
 	log.Printf("Starting server on %s ...", flags.Listen)
 	go func() {
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -133,16 +146,14 @@ func RunServer() {
 			log.Fatalf("listen: %s\n", err)
 		}
 	}()
-	quit := make(chan os.Signal, 1)
-	signal.Notify(quit, os.Interrupt, syscall.SIGTERM)
 	<-quit
-	OnShutdown()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// 有序优雅停机：先停接入 -> 停调度 -> 刷盘报告与 Ping 缓冲 -> 停隧道 -> WAL checkpoint & 关库
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil {
-		log.Fatalf("Server forced to shutdown: %v", err)
+		log.Printf("Server forced to shutdown: %v", err)
 	}
-
+	OnShutdown()
 }
 
 func InitDatabase() {
@@ -151,11 +162,11 @@ func InitDatabase() {
 		// 仅当设置了 ADMIN_PASSWORD 环境变量时才自动创建管理员
 		// 否则等待用户通过 Web 端 /api/setup 初始化
 		if os.Getenv("ADMIN_PASSWORD") != "" {
-			user, passwd, err := accounts.CreateDefaultAdminAccount()
+			user, _, err := accounts.CreateDefaultAdminAccount()
 			if err != nil {
 				panic(err)
 			}
-			log.Println("Default admin account created. Username:", user, ", Password:", passwd)
+			log.Printf("Default admin account created. Username: %s (password configured via ADMIN_PASSWORD)", user)
 		} else {
 			log.Println("No admin account found and ADMIN_PASSWORD not set. Please complete setup via the web interface.")
 		}
@@ -185,21 +196,33 @@ func DoScheduledWork() {
 }
 
 func cleanupScheduledData() {
-	cfg, _ := config.GetManyAs[config.Settings]()
-	records.DeleteRecordBefore(time.Now().Add(-time.Hour * time.Duration(cfg.RecordPreserveTime)))
-	records.CompactRecord()
-	tasks.ClearTaskResultsByTimeBefore(time.Now().Add(-time.Hour * time.Duration(cfg.RecordPreserveTime)))
-	tasks.DeletePingRecordsBefore(time.Now().Add(-time.Hour * time.Duration(cfg.PingRecordPreserveTime)))
+	cfg, err := config.GetManyAs[config.Settings]()
+	if err != nil || cfg == nil {
+		log.Printf("cleanupScheduledData skipped: failed to load settings: %v", err)
+		return
+	}
+	if cfg.RecordPreserveTime > 0 {
+		_ = records.DeleteRecordBefore(time.Now().Add(-time.Hour * time.Duration(cfg.RecordPreserveTime)))
+		_ = tasks.ClearTaskResultsByTimeBefore(time.Now().Add(-time.Hour * time.Duration(cfg.RecordPreserveTime)))
+	}
+	_ = records.CompactRecord()
+	if cfg.PingRecordPreserveTime > 0 {
+		_ = tasks.DeletePingRecordsBefore(time.Now().Add(-time.Hour * time.Duration(cfg.PingRecordPreserveTime)))
+	}
 	auditlog.RemoveOldLogs()
-	accounts.RemoveExpiredSessions()
+	_ = accounts.RemoveExpiredSessions()
 }
 
 func minuteScheduledWork() {
-	cfg, _ := config.GetManyAs[config.Settings]()
+	cfg, err := config.GetManyAs[config.Settings]()
+	if err != nil || cfg == nil {
+		log.Printf("minuteScheduledWork skipped: failed to load settings: %v", err)
+		return
+	}
 	report_cache.SaveClientReportToDB()
 	if !cfg.RecordEnabled {
-		records.DeleteAll()
-		tasks.DeleteAllPingRecords()
+		_ = records.DeleteAll()
+		_ = tasks.DeleteAllPingRecords()
 	}
 	// 每分钟检查一次流量提醒
 	notifier.CheckTraffic()
@@ -208,7 +231,14 @@ func minuteScheduledWork() {
 func OnShutdown() {
 	auditlog.Log("", "", "server is shutting down", "info")
 	corn.StopAll()
+	report_cache.SaveClientReportToDB()
+	if err := tasks.FlushPingRecords(); err != nil {
+		log.Printf("Failed to flush ping records on shutdown: %v", err)
+	}
 	cloudflared.Shutdown()
+	if err := dbcore.Close(); err != nil {
+		log.Printf("Failed to close database cleanly: %v", err)
+	}
 }
 
 func OnFatal(err error) {

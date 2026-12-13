@@ -119,9 +119,13 @@ func DownloadBackup(c *gin.Context) {
 		return
 	}
 
-	// 3) 处理数据库备份 -> 临时目录/komari.db
-	destDB := filepath.Join(tempDir, "komari.db")
+	// 3) 处理数据库备份 -> 按实际配置数据库文件名（默认 komari.db）打包，恢复端同时兼容 komari.db 与 monitor.db
 	dbFilePath := flags.DatabaseFile
+	dbBaseName := filepath.Base(dbFilePath)
+	if dbBaseName == "" || dbBaseName == "." || dbBaseName == string(os.PathSeparator) {
+		dbBaseName = "komari.db"
+	}
+	destDB := filepath.Join(tempDir, dbBaseName)
 
 	if flags.IsSQLite() {
 		if err := backupSQLiteTo(destDB); err != nil {
@@ -129,7 +133,6 @@ func DownloadBackup(c *gin.Context) {
 			return
 		}
 	} else if dbFilePath != "" {
-		// 非 sqlite 的情况：若配置了文件路径且存在，则直接复制（按用户需求仍然将名称固定为 komari.db）
 		if _, err := os.Stat(dbFilePath); err == nil {
 			if err := copyFile(dbFilePath, destDB); err != nil {
 				api.RespondError(c, http.StatusInternalServerError, fmt.Sprintf("Error copying database file: %v", err))

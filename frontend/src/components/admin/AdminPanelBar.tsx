@@ -1,7 +1,7 @@
 import { Cross1Icon, ExitIcon } from "@radix-ui/react-icons";
 import { Button, Callout, Flex, Grid, IconButton, Text } from "@radix-ui/themes";
 import { AnimatePresence, motion } from "motion/react"; // motion v12
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import SpaLink from "../SpaLink";
 import { useSpaPathname } from "@/hooks/useSpaPathname";
@@ -39,7 +39,8 @@ const AdminPanelBar = ({ content }: AdminPanelBarProps) => {
   });
   const { account } = useAccount();
   const isMobile = useIsMobile();
-  const ishttps = window.location.protocol === "https:";
+  const ishttps = typeof window !== "undefined" ? window.location.protocol === "https:" : true;
+  const releasesCheckedVersionRef = useRef<string | null>(null);
   const [t] = useTranslation();
   const spaPathname = useSpaPathname();
   const location = { pathname: spaPathname };
@@ -98,7 +99,7 @@ const AdminPanelBar = ({ content }: AdminPanelBarProps) => {
         const item: ExtendedMenuItem = {
           labelKey: rawLabel,
           rawLabel,
-          path: "/admin/theme_managed",
+          path: "/admin/settings/theme",
           icon,
         };
         setExtraMenuItems([item]);
@@ -150,11 +151,12 @@ const AdminPanelBar = ({ content }: AdminPanelBarProps) => {
     return false;
   }
 
-  // 获取 GitHub releases 列表，并筛选出“比当前版本新的所有 release”
+  // 获取 GitHub releases 列表（同一版本仅检测一次，避免反复触发限流）
+  const currentVersion = (publicInfo as any)?.version || versionInfo?.version;
   useEffect(() => {
     let ignore = false;
-    const currentVersion = (publicInfo as any)?.version || versionInfo?.version;
-    if (!currentVersion) return;
+    if (!currentVersion || releasesCheckedVersionRef.current === currentVersion) return;
+    releasesCheckedVersionRef.current = currentVersion;
 
     async function loadReleases() {
       try {
@@ -190,7 +192,7 @@ const AdminPanelBar = ({ content }: AdminPanelBarProps) => {
     return () => {
       ignore = true;
     };
-  }, [publicInfo, versionInfo]);
+  }, [currentVersion]);
   // Handle responsive behavior
   useEffect(() => {
     const handleResize = () => setSidebarOpen(!isMobile);
@@ -268,7 +270,7 @@ const AdminPanelBar = ({ content }: AdminPanelBarProps) => {
         rows={{ initial: "auto 1fr", md: "auto 1fr" }}
         style={{
           height: "100vh",
-          width: "100vw",
+          width: "100%",
           overflow: "auto",
           backgroundColor: "var(--accent-1)",
         }}

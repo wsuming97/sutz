@@ -25,8 +25,10 @@ import (
 const (
 	// 如果超过这个时间没有收到任何消息，则认为连接已死
 	// 因为目前server没有存agent的信息上报间隔。只有写一个默认的
-	readWait        = 11 * time.Second
-	postPresenceTTL = 35 * time.Second
+	readWait            = 11 * time.Second
+	postPresenceTTL     = 35 * time.Second
+	maxReportBodyBytes  = 2 << 20 // 2 MiB
+	maxAgentWSReadBytes = 1 << 20 // 1 MiB
 )
 
 // postPresenceEntry 保存单个客户端的 POST 上报会话状态
@@ -43,7 +45,10 @@ var (
 
 // refreshPostPresence 管理 HTTP POST 上报者的在线/离线状态。
 // 每次 POST 刷新 TTL 定时器；定时器到期后触发离线通知。
-func refreshPostPresence(uuid string) {
+func refreshPostPresence(uuid string, protocolVersion int) {
+	if protocolVersion <= 0 {
+		protocolVersion = 1
+	}
 	postPresenceMu.Lock()
 	defer postPresenceMu.Unlock()
 
@@ -57,13 +62,14 @@ func refreshPostPresence(uuid string) {
 			postPresenceExpired(uuid, entry.connID, gen)
 		})
 		agent_runtime.KeepAlivePresence(uuid, entry.connID, postPresenceTTL)
+		agent_runtime.SetClientProtocolVersion(uuid, protocolVersion)
 		return
 	}
 
 	// 新 POST 会话：生成 connID，标记在线，启动超时定时器
 	connID := time.Now().UnixNano()
 	agent_runtime.KeepAlivePresence(uuid, connID, postPresenceTTL)
-	agent_runtime.SetClientProtocolVersion(uuid, 1)
+	agent_runtime.SetClientProtocolVersion(uuid, protocolVersion)
 	go notifier.OnlineNotification(uuid, connID)
 
 	defaultGeneration := uint64(0)
@@ -97,11 +103,37 @@ func postPresenceExpired(uuid string, connID int64, gen uint64) {
 	notifier.OfflineNotification(uuid, connID)
 }
 
+// ResolveReportTargetUUID determines the authoritative client UUID for UploadReport.
+// For RoleClient requests, the authenticated client_uuid from token auth is mandatory;
+// if the body attempts to spoof a different UUID, it returns an error.
+func ResolveReportTargetUUID(role, authClientUUID, bodyUUID string) (string, error) {
+	if role == api.RoleClient {
+		if authClientUUID == "" {
+			return "", fmt.Errorf("missing authenticated client UUID")
+		}
+		if bodyUUID != "" && bodyUUID != authClientUUID {
+			return "", fmt.Errorf("client UUID mismatch")
+		}
+		return authClientUUID, nil
+	}
+	if bodyUUID != "" {
+		return bodyUUID, nil
+	}
+	if authClientUUID != "" {
+		return authClientUUID, nil
+	}
+	return "", fmt.Errorf("UUID is required")
+}
+
 func UploadReport(c *gin.Context) {
-	bodyBytes, err := io.ReadAll(c.Request.Body)
+	bodyBytes, err := io.ReadAll(io.LimitReader(c.Request.Body, maxReportBodyBytes+1))
 	if err != nil {
 		log.Println("Failed to read request body:", err)
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request body"})
+		return
+	}
+	if len(bodyBytes) > maxReportBodyBytes {
+		c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "Request body too large"})
 		return
 	}
 
@@ -118,17 +150,18 @@ func UploadReport(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request body"})
 		return
 	}
-	// 优先使用 body 中的 UUID，若为空则从中间件注入的上下文中获取
-	uuid := report.UUID
-	if uuid == "" {
-		if v, ok := c.Get("client_uuid"); ok {
-			uuid, _ = v.(string)
+	authClientUUID, _ := c.Get("client_uuid")
+	authUUIDStr, _ := authClientUUID.(string)
+	uuid, err := ResolveReportTargetUUID(api.GetRole(c), authUUIDStr, report.UUID)
+	if err != nil {
+		status := http.StatusBadRequest
+		if api.GetRole(c) == api.RoleClient && report.UUID != "" && report.UUID != authUUIDStr {
+			status = http.StatusForbidden
 		}
-	}
-	if uuid == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "UUID is required"})
+		c.JSON(status, gin.H{"error": err.Error()})
 		return
 	}
+	report.UUID = uuid
 
 	// POST 上报：落库、更新运行时状态并刷新在线状态
 	if err := ingestReport(uuid, report, 1, true); err != nil {
@@ -152,9 +185,11 @@ func WebSocketReport(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "error": "Failed to upgrade to WebSocket." + err.Error()})
 		return
 	}
+	unsafeConn.SetReadLimit(maxAgentWSReadBytes)
 	conn := connection.NewSafeConn(unsafeConn)
 	defer conn.Close()
 
+	_ = conn.SetReadDeadline(time.Now().Add(readWait))
 	_, message, err := conn.ReadMessage()
 	if err != nil {
 		log.Println("Error reading message:", err)
@@ -188,7 +223,7 @@ func WebSocketReport(c *gin.Context) {
 	}
 
 	// 接受新连接，并处理旧连接
-	if oldConn, exists := agent_runtime.GetConnectedClients()[uuid]; exists {
+	if oldConn, exists := agent_runtime.GetConnectedClient(uuid); exists {
 		log.Printf("Client %s is reconnecting. Closing the old connection.", uuid)
 
 		// 强制关闭旧连接。这将导致旧连接的 ReadMessage() 循环出错退出。

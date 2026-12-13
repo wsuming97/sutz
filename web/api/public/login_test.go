@@ -89,10 +89,11 @@ func TestLogin(t *testing.T) {
 				assert.Equal(t, "", response["message"])
 				data, ok := response["data"].(map[string]interface{})
 				assert.True(t, ok)
-				setCookie, ok := data["set-cookie"].(map[string]interface{})
-				assert.True(t, ok)
-				assert.NotEmpty(t, setCookie["session_token"])
+				assert.Equal(t, true, data["logged_in"])
+				// Ensure raw HttpOnly session_token is NOT leaked in the JSON body (SM-B11b)
+				assert.NotContains(t, w.Body.String(), "session_token")
 				assert.Contains(t, strings.Join(w.Header().Values("Set-Cookie"), "\n"), "session_token=")
+				assert.Contains(t, strings.Join(w.Header().Values("Set-Cookie"), "\n"), "HttpOnly")
 			} else {
 				assert.Equal(t, tt.expectedBody, response)
 			}

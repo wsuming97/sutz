@@ -1,7 +1,7 @@
 "use client";
 
 import { RefreshCw } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { Button } from "@/components/ui/button";
@@ -203,9 +203,14 @@ export default function RemainingValueCalculator() {
   const [ratesState, setRatesState] = useState<LoadedRates | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [ratesError, setRatesError] = useState<string | null>(null);
+  const ratesReqIdRef = useRef(0);
 
   const locale = i18n.resolvedLanguage || i18n.language || "zh-CN";
-  const snapshot = useMemo(() => buildRemainingValueSnapshot(nodeList ?? []), [nodeList]);
+  // 弹窗关闭时跳过全量节点剩余价值计算与排序，避免随后台列表更新空转
+  const snapshot = useMemo(
+    () => (open ? buildRemainingValueSnapshot(nodeList ?? []) : { active: [], expired: [], skipped: [] }),
+    [open, nodeList]
+  );
   const titleText = t("remainingValue.title", { defaultValue: "Remaining Value Calculator" });
   const descriptionText = t("remainingValue.description", {
     defaultValue: "Check node remaining value and exchange-rate conversions.",
@@ -272,12 +277,13 @@ export default function RemainingValueCalculator() {
     );
   }, [convertedActive, ratesState]);
 
-  const refreshRates = async (forceRefresh = false) => {
-    const sourceCurrencies = Array.from(new Set(snapshot.active.map((item) => item.currencyCode)));
+  const refreshRates = async (forceRefresh = false, activeNodes = snapshot.active) => {
+    const sourceCurrencies = Array.from(new Set(activeNodes.map((item) => item.currencyCode)));
     if (sourceCurrencies.length === 0) {
       return;
     }
 
+    const reqId = ++ratesReqIdRef.current;
     setIsRefreshing(true);
     setRatesError(null);
 
@@ -288,24 +294,31 @@ export default function RemainingValueCalculator() {
         forceRefresh,
       });
 
-      setRatesState(loaded);
+      if (reqId === ratesReqIdRef.current) {
+        setRatesState(loaded);
+      }
     } catch {
-      setRatesError(
-        t("remainingValue.errorRatesUnavailable", { defaultValue: "Unable to fetch exchange rates right now" }),
-      );
+      if (reqId === ratesReqIdRef.current) {
+        setRatesError(
+          t("remainingValue.errorRatesUnavailable", { defaultValue: "Unable to fetch exchange rates right now" }),
+        );
+      }
     } finally {
-      setIsRefreshing(false);
+      if (reqId === ratesReqIdRef.current) {
+        setIsRefreshing(false);
+      }
     }
   };
 
   const openPanel = async () => {
     setOpen(true);
+    const currentSnapshot = buildRemainingValueSnapshot(nodeList ?? []);
 
     if (
-      snapshot.active.length > 0 &&
+      currentSnapshot.active.length > 0 &&
       (!ratesState || typeof ratesState.rates[displayCurrency] !== "number")
     ) {
-      await refreshRates(false);
+      await refreshRates(false, currentSnapshot.active);
     }
   };
 

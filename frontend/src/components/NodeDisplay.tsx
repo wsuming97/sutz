@@ -46,16 +46,22 @@ const NodeDisplay: React.FC<NodeDisplayProps> = ({ nodes, liveData }) => {
   // 判断是否显示分组选择器
   const showGroupSelector = groups.length >= 1;
 
-  // 键盘快捷键支持
+  // 键盘快捷键支持（忽略输入框/文本域/可编辑区域，防止劫持弹窗内输入）
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      // 按 "/" 键聚焦搜索框
-      if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const target = e.target as HTMLElement | null;
+      const isEditable =
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable);
+
+      if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey && !isEditable) {
         e.preventDefault();
         searchRef.current?.focus();
       }
-      // 按 Escape 键清空搜索
-      if (e.key === "Escape" && searchTerm) {
+      if (e.key === "Escape" && searchTerm && document.activeElement === searchRef.current) {
         setSearchTerm("");
         searchRef.current?.blur();
       }
@@ -64,6 +70,8 @@ const NodeDisplay: React.FC<NodeDisplayProps> = ({ nodes, liveData }) => {
     document.addEventListener("keydown", handleKeyDown);
     return () => document.removeEventListener("keydown", handleKeyDown);
   }, [searchTerm]);
+
+  const onlineSet = useMemo(() => new Set(liveData?.online ?? []), [liveData?.online]);
 
   // 过滤节点
   const filteredNodes = useMemo(() => {
@@ -93,14 +101,14 @@ const NodeDisplay: React.FC<NodeDisplayProps> = ({ nodes, liveData }) => {
         !isNaN(Number(term)) && node.price.toString().includes(term);
 
       // 状态搜索
-      const isOnline = liveData?.online?.includes(node.uuid) || false;
+      const isOnline = onlineSet.has(node.uuid);
       const statusMatch =
         ((term === "online" || term === "在线") && isOnline) ||
         ((term === "offline" || term === "离线") && !isOnline);
 
       return basicMatch || regionMatch || priceMatch || statusMatch;
     });
-  }, [nodes, searchTerm, liveData, selectedGroup]);
+  }, [nodes, searchTerm, onlineSet, selectedGroup]);
 
   return (
     <div className="w-full space-y-6">
@@ -203,14 +211,15 @@ const NodeDisplay: React.FC<NodeDisplayProps> = ({ nodes, liveData }) => {
                     online: liveData?.online?.length || 0,
                     defaultValue: `${liveData?.online?.length || 0} Online / ${nodes.length} Total`,
                   })
-                : t("nodeCard.groupNodes", {
-                    group: selectedGroup,
-                    total: filteredNodes.length,
-                    online: filteredNodes.filter((n) =>
-                      liveData?.online?.includes(n.uuid)
-                    ).length,
-                    defaultValue: `${filteredNodes.filter((n) => liveData?.online?.includes(n.uuid)).length} Online in ${selectedGroup}`,
-                  })}
+                : (() => {
+                    const groupOnline = filteredNodes.filter((n) => onlineSet.has(n.uuid)).length;
+                    return t("nodeCard.groupNodes", {
+                      group: selectedGroup,
+                      total: filteredNodes.length,
+                      online: groupOnline,
+                      defaultValue: `${groupOnline} Online in ${selectedGroup}`,
+                    });
+                  })()}
             </span>
           )}
         </div>

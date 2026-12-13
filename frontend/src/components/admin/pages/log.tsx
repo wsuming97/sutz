@@ -33,25 +33,33 @@ export default function LogPage() {
   const [t] = useTranslation();
 
   React.useEffect(() => {
+    const controller = new AbortController();
     const fetchLogs = async () => {
       setLoading(true);
+      setError(null);
       try {
         const response = await fetch(
-          `/api/admin/logs?limit=${limit}&page=${page}`
+          `/api/admin/logs?limit=${limit}&page=${page}`,
+          { signal: controller.signal }
         );
         if (!response.ok) {
           throw new Error("Failed to fetch logs");
         }
         const data = await response.json();
-        setLogs(data.data.logs || []);
-        setTotal(data.data.total || 0);
-      } catch (err) {
+        if (controller.signal.aborted) return;
+        setLogs(data.data?.logs || []);
+        setTotal(data.data?.total || 0);
+      } catch (err: any) {
+        if (err?.name === "AbortError") return;
         setError(err instanceof Error ? err.message : "Unknown error");
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
       }
     };
-    fetchLogs();
+    void fetchLogs();
+    return () => controller.abort();
   }, [page, limit]);
 
   const totalPages = Math.max(1, Math.ceil(total / limit));
@@ -94,7 +102,15 @@ export default function LogPage() {
         <h1 className="text-2xl font-bold">{t("logs.title", "系统日志")}</h1>
         <div className="flex items-center gap-2 text-sm text-muted-foreground">
           {t("logs.per_page", "每页条数")}
-          <NumberPicker defaultValue={limit} onChange={setLimit} min={1} max={100} />
+          <NumberPicker
+            defaultValue={limit}
+            onChange={(nextLimit) => {
+              setLimit(nextLimit);
+              setPage(1);
+            }}
+            min={1}
+            max={100}
+          />
         </div>
       </div>
 

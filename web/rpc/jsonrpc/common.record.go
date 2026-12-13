@@ -65,8 +65,14 @@ func getRecords(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc.JsonRpc
 		if hours <= 0 {
 			hours = 1 // default 1 hour
 		}
+		if hours > 8760 {
+			hours = 8760
+		}
 		endTime = time.Now()
 		startTime = endTime.Add(-time.Duration(hours) * time.Hour)
+	}
+	if endTime.Sub(startTime) > 8760*time.Hour {
+		startTime = endTime.Add(-8760 * time.Hour)
 	}
 
 	// Hidden filtering for non-admin
@@ -106,10 +112,12 @@ func getRecords(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc.JsonRpc
 			recs = filtered
 		}
 
-		// resolve maxCount default for load
+		// resolve maxCount default for load (capped to 10000 for DoS protection)
 		maxCount := params.MaxCount
-		if maxCount == 0 {
+		if maxCount <= 0 {
 			maxCount = 4000
+		} else if maxCount > 10000 {
+			maxCount = 10000
 		}
 
 		// optional load_type filtering -> group by client
@@ -396,15 +404,28 @@ func getRecords(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc.JsonRpc
 				"p99_p50_ratio": ratio,
 			}
 			if params.UUID == "" && taskId != -1 { // retain existing behavior of exposing clients only when filtering by task
-				info["clients"] = t.Clients
+				if !isAdmin && len(hidden) > 0 {
+					vis := make([]string, 0, len(t.Clients))
+					for _, u := range t.Clients {
+						if !hidden[u] {
+							vis = append(vis, u)
+						}
+					}
+					info["clients"] = vis
+				} else {
+					info["clients"] = t.Clients
+				}
 			}
 			toList = append(toList, info)
 		}
 		response.Tasks = toList
-		// apply maxCount for ping
+		// apply maxCount for ping (capped to 10000 for DoS protection)
 		maxCount := params.MaxCount
-		if maxCount == 0 {
+		if maxCount <= 0 || maxCount > 10000 {
 			maxCount = 4000
+			if params.MaxCount > 10000 {
+				maxCount = 10000
+			}
 		}
 		if maxCount != -1 && len(response.Records) > maxCount {
 			// group records by TaskId for proportional downsampling
@@ -523,7 +544,7 @@ func getLoadRecordsCombined(uuid string, start, end time.Time) ([]models.Record,
 	}
 
 	var longTerm []models.Record
-	_ = db.Table("records_long_term").Where("time >= ? AND time <= ?", start, end).Order("time ASC").Find(&longTerm).Error
+	_ = db.Table("records_long_term").Where("time >= ? AND time <= ?", models.FromTime(start), models.FromTime(end)).Order("time ASC").Find(&longTerm).Error
 
 	// if no long term, return all recent
 	if len(longTerm) == 0 {
@@ -542,12 +563,12 @@ func getLoadRecordsCombined(uuid string, start, end time.Time) ([]models.Record,
 			grouped[k] = rec
 		}
 	}
-	flat := make([]models.Record, 0, len(grouped))
+	flat := make([]models.Record, 0, len(longTerm)+len(grouped))
+	flat = append(flat, longTerm...)
 	for _, rec := range grouped {
 		flat = append(flat, rec)
 	}
 	sort.Slice(flat, func(i, j int) bool { return flat[i].Time.ToTime().Before(flat[j].Time.ToTime()) })
-	flat = append(flat, longTerm...)
 	return flat, nil
 }
 

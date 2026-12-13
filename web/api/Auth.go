@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
 	"io"
@@ -26,6 +27,14 @@ const (
 // 负责识别当前请求者身份（Admin / Client / Guest），并写入 Context。
 func IdentityMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
+		// 静态前端资源与健康检查豁免数据库鉴权查询
+		path := c.Request.URL.Path
+		if c.Request.Method == http.MethodGet && !strings.HasPrefix(path, "/api") {
+			c.Set("role", RoleGuest)
+			c.Next()
+			return
+		}
+
 		// 1. API Key 认证
 		apiKey := c.GetHeader("Authorization")
 		if isApiKeyValid(apiKey) {
@@ -44,7 +53,7 @@ func IdentityMiddleware() gin.HandlerFunc {
 				c.Set("role", RoleAdmin)
 				c.Set("session", session)
 				c.Set("uuid", uuid)
-				accounts.UpdateLatest(session, c.Request.UserAgent(), c.ClientIP())
+				_ = accounts.UpdateLatest(session, c.Request.UserAgent(), c.ClientIP())
 				c.Next()
 				return
 			}
@@ -101,12 +110,12 @@ var publicPaths = []string{
 	"/ping",
 	"/api/public",
 	"/api/login",
+	"/api/logout",
 	"/api/setup", // Web 端初始化设置（仅首次可用，handler 内部有安全检查）
 	"/api/me",
 	"/api/oauth",
 	"/api/oauth_callback",
 	"/api/version",
-	"/api/recent",
 	"/api/admin",    // 由 RequireRole 处理
 	"/api/clients/", // 由 RequireRole 处理
 }
@@ -173,11 +182,13 @@ func hasTempAccess(c *gin.Context) bool {
 	if err != nil {
 		return false
 	}
-	if allowKey == "" || tempKey != allowKey {
+	if allowKey == "" || subtle.ConstantTimeCompare([]byte(tempKey), []byte(allowKey)) != 1 {
 		return false
 	}
 	return expireAt >= time.Now().Unix()
 }
+
+const maxClientTokenBodyBytes = 1 << 20 // 1 MiB
 
 func extractClientToken(c *gin.Context) string {
 	token := c.Query("token")
@@ -185,9 +196,17 @@ func extractClientToken(c *gin.Context) string {
 		return token
 	}
 
-	if c.Request.Method != http.MethodGet {
-		bodyBytes, err := io.ReadAll(c.Request.Body)
+	// Only inspect JSON body for client token on /api/clients/ routes, bounded to 1 MiB.
+	if c.Request.Method != http.MethodGet &&
+		strings.HasPrefix(c.Request.URL.Path, "/api/clients/") &&
+		c.Request.Body != nil {
+		bodyBytes, err := io.ReadAll(io.LimitReader(c.Request.Body, maxClientTokenBodyBytes+1))
 		if err != nil {
+			return ""
+		}
+		if len(bodyBytes) > maxClientTokenBodyBytes {
+			// Restore unread stream without buffering unbounded memory.
+			c.Request.Body = io.NopCloser(io.MultiReader(bytes.NewReader(bodyBytes), c.Request.Body))
 			return ""
 		}
 		c.Request.Body = io.NopCloser(bytes.NewReader(bodyBytes))
@@ -223,6 +242,9 @@ func checkTokenAndGetUUID(token string) (string, error) {
 }
 
 func isApiKeyValid(apiKey string) bool {
+	if !strings.HasPrefix(apiKey, "Bearer ") {
+		return false
+	}
 	apiKeyConfig, err := config.GetAs[string](config.ApiKeyKey, "")
 	if err != nil {
 		return false
@@ -231,5 +253,6 @@ func isApiKeyValid(apiKey string) bool {
 	if apiKeyConfig == "" || len(apiKeyConfig) < 12 {
 		return false
 	}
-	return apiKey == "Bearer "+apiKeyConfig
+	expected := "Bearer " + apiKeyConfig
+	return subtle.ConstantTimeCompare([]byte(apiKey), []byte(expected)) == 1
 }

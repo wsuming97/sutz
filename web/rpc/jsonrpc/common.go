@@ -424,12 +424,17 @@ func getMe(ctx context.Context, _ *rpc.JsonRpcRequest) (any, *rpc.JsonRpcError) 
 
 	switch meta.Permission {
 	case "admin":
-		resp.TwoFAEnabled = meta.User.TwoFactor != ""
 		resp.LoggedIn = true
-		resp.SSOId = meta.User.SSOID
-		resp.SSOType = meta.User.SSOType
-		resp.Username = meta.User.Username
-		resp.UUID = meta.User.UUID
+		if meta.User != nil {
+			resp.TwoFAEnabled = meta.User.TwoFactor != ""
+			resp.SSOId = meta.User.SSOID
+			resp.SSOType = meta.User.SSOType
+			resp.Username = meta.User.Username
+			resp.UUID = meta.User.UUID
+		} else {
+			resp.Username = "api_key"
+			resp.UUID = meta.UserUUID
+		}
 		return resp, nil
 	case "guest":
 		resp.LoggedIn = false
@@ -439,10 +444,11 @@ func getMe(ctx context.Context, _ *rpc.JsonRpcRequest) (any, *rpc.JsonRpcError) 
 		resp.SSOId = "client"
 		resp.SSOType = "client"
 		resp.Username = "client"
-		resp.UUID = meta.ClientToken
-		client, err := clients.GetClientUUIDByToken(meta.ClientToken)
-		if err != nil {
-			resp.UUID = client
+		resp.UUID = meta.ClientUUID
+		if resp.UUID == "" && meta.ClientToken != "" {
+			if clientUUID, err := clients.GetClientUUIDByToken(meta.ClientToken); err == nil {
+				resp.UUID = clientUUID
+			}
 		}
 		return resp, nil
 	default:

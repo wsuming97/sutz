@@ -1,14 +1,14 @@
 "use client";
 
-import React, { Suspense, useEffect } from "react";
+import React, { Suspense, useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { Clock, Globe, Activity, ArrowUpRight, Zap } from "lucide-react";
 
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
 import NodeDisplay from "@/components/NodeDisplay";
-import { formatBytes } from "@/utils/unitHelper";
-import { useLiveData } from "@/contexts/LiveDataContext";
+import { formatBytes, formatSpeed } from "@/utils/unitHelper";
+import { useLiveData, useLiveDataOnlineSet } from "@/contexts/LiveDataContext";
 import { useNodeList } from "@/contexts/NodeListContext";
 import { usePublicInfo } from "@/contexts/PublicInfoContext";
 import { useTheme } from "@/contexts/ThemeContext";
@@ -16,26 +16,7 @@ import Loading from "@/components/loading";
 import { CurrentTimeCard } from "@/components/CurrentTimeCard";
 import { Callouts } from "@/components/DashboardCallouts";
 import { useStatusCardsVisibility } from "@/hooks/useStatusCardsVisibility";
-import { useMounted } from "@/hooks/useMounted";
 import SetupWizard from "@/components/SetupWizard";
-
-// Intelligent speed formatting function
-const formatSpeed = (bytes: number): string => {
-  if (bytes === 0) return "0 B/s";
-  const units = ["B/s", "KB/s", "MB/s", "GB/s", "TB/s"];
-  const i = Math.floor(Math.log(bytes) / Math.log(1024));
-  const size = bytes / Math.pow(1024, i);
-
-  // Adaptive decimal places
-  let decimals = 2;
-  if (i >= 3) decimals = 2;   // GB/TB: 2 decimals
-  if (i === 2) decimals = 2;  // MB: 2 decimals
-  if (i === 1) decimals = 2;  // KB: 2 decimals, so multi-server sums are distinguishable
-  if (i === 0) decimals = 0;  // B: no decimals
-  if (size >= 100) decimals = Math.min(decimals, 1); // 100+ of any unit: at most 1 decimal
-
-  return `${size.toFixed(decimals)} ${units[i]}`;
-};
 
 function DashboardGauge({
   value,
@@ -119,11 +100,11 @@ const renderSpeedStatusValue = ({
 );
 
 export default function DashboardContent() {
-  const mounted = useMounted();
   const [t] = useTranslation();
   const { live_data } = useLiveData();
+  const onlineSet = useLiveDataOnlineSet();
   const { publicInfo } = usePublicInfo();
-  const { themeConfig, isThemeLoaded } = useTheme();
+  const { themeConfig } = useTheme();
   
   // Sync document title with backend-set custom title
   useEffect(() => {
@@ -133,7 +114,42 @@ export default function DashboardContent() {
   }, [publicInfo?.sitename]);
   
   //#region 节点数据
-  const { nodeList, isLoading, error, refresh } = useNodeList();
+  const { nodeList, isLoading, error } = useNodeList();
+
+  const { activeRegionCount, totalUp, totalDown, speedUp, speedDown } = useMemo(() => {
+    const regions = new Set<string>();
+    if (nodeList) {
+      for (const item of nodeList) {
+        if (onlineSet.has(item.uuid)) {
+          regions.add(item.region);
+        }
+      }
+    }
+
+    let upTotal = 0;
+    let downTotal = 0;
+    let upSpeed = 0;
+    let downSpeed = 0;
+    const dataMap = live_data?.data?.data;
+    if (dataMap) {
+      for (const uuid of onlineSet) {
+        const node = dataMap[uuid];
+        if (!node) continue;
+        upTotal += node.network.totalUp || 0;
+        downTotal += node.network.totalDown || 0;
+        upSpeed += node.network.up || 0;
+        downSpeed += node.network.down || 0;
+      }
+    }
+
+    return {
+      activeRegionCount: regions.size,
+      totalUp: upTotal,
+      totalDown: downTotal,
+      speedUp: upSpeed,
+      speedDown: downSpeed,
+    };
+  }, [nodeList, live_data, onlineSet]);
 
   const renderTrafficPair = (up: string, down: string) => {
     if (themeConfig.cardLayout === "modern") {
@@ -177,41 +193,14 @@ export default function DashboardContent() {
       key: "regionOverview",
       title: t("region_overview"),
       icon: <Globe className="h-4 w-4 text-muted-foreground" />,
-      getValue: () =>
-        nodeList
-          ? Object.entries(
-              nodeList.reduce((acc, item) => {
-                if (live_data?.data.online.includes(item.uuid)) {
-                  acc[item.region] = (acc[item.region] || 0) + 1;
-                }
-                return acc;
-              }, {} as Record<string, number>)
-            ).length
-          : 0,
+      getValue: () => activeRegionCount,
       visible: statusCardsVisibility.regionOverview,
     },
     {
       key: "trafficOverview",
       title: t("traffic_overview"),
       icon: <ArrowUpRight className="h-4 w-4 text-muted-foreground" />,
-      renderValue: () => {
-        const data = live_data?.data?.data;
-        const online = live_data?.data?.online;
-        if (!data || !online) return renderTrafficPair("0 B", "0 B");
-        const onlineSet = new Set(online);
-        const values = Object.entries(data)
-          .filter(([uuid]) => onlineSet.has(uuid))
-          .map(([, node]) => node);
-        const up = values.reduce(
-          (acc, node) => acc + (node.network.totalUp || 0),
-          0
-        );
-        const down = values.reduce(
-          (acc, node) => acc + (node.network.totalDown || 0),
-          0
-        );
-        return renderTrafficPair(formatBytes(up), formatBytes(down));
-      },
+      renderValue: () => renderTrafficPair(formatBytes(totalUp), formatBytes(totalDown)),
       visible: statusCardsVisibility.trafficOverview,
     },
     {
@@ -219,42 +208,18 @@ export default function DashboardContent() {
       title: t("network_speed"),
       icon: <Zap className="h-4 w-4 text-muted-foreground" />,
       structuredValue: themeConfig.statusDesign === "speed",
-      renderValue: () => {
-        const data = live_data?.data?.data;
-        const online = live_data?.data?.online;
-        if (!data || !online) {
-          return themeConfig.statusDesign === "speed"
-            ? renderSpeedStatusValue({ up: 0, down: 0 })
-            : renderTrafficPair("0 B/s", "0 B/s");
-        }
-        const onlineSet = new Set(online);
-        const values = Object.entries(data)
-          .filter(([uuid]) => onlineSet.has(uuid))
-          .map(([, node]) => node);
-        const up = values.reduce(
-          (acc, node) => acc + (node.network.up || 0),
-          0
-        );
-        const down = values.reduce(
-          (acc, node) => acc + (node.network.down || 0),
-          0
-        );
-        const upText = formatSpeed(up);
-        const downText = formatSpeed(down);
-        return themeConfig.statusDesign === "speed"
-          ? renderSpeedStatusValue({ up, down })
-          : renderTrafficPair(upText, downText);
-      },
+      renderValue: () =>
+        themeConfig.statusDesign === "speed"
+          ? renderSpeedStatusValue({ up: speedUp, down: speedDown })
+          : renderTrafficPair(formatSpeed(speedUp), formatSpeed(speedDown)),
       visible: statusCardsVisibility.networkSpeed,
     },
   ];
 
-  useEffect(() => {
-    const interval = setInterval(() => {
-      refresh();
-    }, 5000);
-    return () => clearInterval(interval);
-  }, [refresh]);
+  // 首次部署时优先显示 Web 端初始化向导（置于 isLoading/error 之前，避免 getNodes 失败阻断向导）
+  if (publicInfo?.need_setup) {
+    return <SetupWizard />;
+  }
 
   if (isLoading) {
     return <Loading />;
@@ -263,11 +228,6 @@ export default function DashboardContent() {
     return <div>{t("common.error", { defaultValue: "Error" })}: {error}</div>;
   }
   //#endregion
-
-  // 首次部署时显示 Web 端初始化向导
-  if (publicInfo?.need_setup) {
-    return <SetupWizard />;
-  }
 
   return (
     <div className="container mx-auto px-4 space-y-4">

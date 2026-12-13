@@ -1,0 +1,192 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  backend-test:
+    name: Go Backend Vet, Race Tests & Vulncheck
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.12'
+          cache: true
+
+      - name: Go vet
+        env:
+          CGO_ENABLED: '1'
+        run: go vet ./...
+
+      - name: Go test with race detector
+        env:
+          CGO_ENABLED: '1'
+        run: go test -race -count=1 ./...
+
+      - name: Run govulncheck
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./...
+
+  frontend-check:
+    name: Frontend Typecheck, Tests & Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npx tsc --noEmit
+
+      - name: Run frontend unit tests (if configured)
+        run: npm test --if-present
+
+      - name: Build production bundle
+        env:
+          NODE_OPTIONS: '--max-old-space-size=4096'
+        run: npm run build
+
+      - name: Verify no production source maps emitted
+        run: |
+          if find dist -name '*.map' | grep -q .; then
+            echo "Unexpected .map files found in frontend/dist" >&2
+            exit 1
+          fi
+
+  shell-check:
+    name: Shell Script Syntax & Lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Bash syntax check
+        run: bash -n install-komari.sh
+
+      - name: ShellCheck
+        run: shellcheck -S warning install-komari.sh
+
+  docker-smoke-test:
+    name: Docker Non-Root, Healthcheck & Backup/Restore Smoke
+    needs: [backend-test, frontend-check]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build local Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          push: false
+          tags: komari-ci-smoke:test
+
+      - name: Verify non-root user & HEALTHCHECK metadata
+        run: |
+          set -euo pipefail
+          uid="$(docker run --rm --entrypoint id komari-ci-smoke:test -u)"
+          user="$(docker run --rm --entrypoint id komari-ci-smoke:test -un)"
+          echo "Container uid=${uid}, user=${user}"
+          test "$uid" != "0"
+          test "$user" = "komari"
+          hc="$(docker inspect --format '{{if .Config.Healthcheck}}{{len .Config.Healthcheck.Test}}{{else}}0{{end}}' komari-ci-smoke:test)"
+          test "$hc" -gt 0
+
+      - name: Verify Backup Export -> Upload Restore -> Restart End-to-End (monitor.db)
+        run: |
+          set -euo pipefail
+          DATA_DIR="$(mktemp -d)"
+          WORK="$(mktemp -d)"
+          trap 'docker rm -f komari-smoke >/dev/null 2>&1 || true; sudo rm -rf -- "$DATA_DIR"; rm -rf -- "$WORK"' EXIT
+          chmod 777 "$DATA_DIR"
+
+          docker run -d --name komari-smoke -p 25774:25774 \
+            -v "${DATA_DIR}:/app/data" \
+            -e KOMARI_DB_FILE=/app/data/monitor.db \
+            komari-ci-smoke:test
+
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:25774/ping >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+
+          # 1. Setup initial admin account
+          curl -fsS -H 'Content-Type: application/json' \
+            -d '{"username":"ciadmin","password":"CiStrongPassword!123"}' \
+            http://127.0.0.1:25774/api/setup >/dev/null
+
+          # 2. Login & store cookie jar
+          curl -fsS -c "$WORK/cookies.txt" -H 'Content-Type: application/json' \
+            -d '{"username":"ciadmin","password":"CiStrongPassword!123"}' \
+            http://127.0.0.1:25774/api/login >/dev/null
+
+          # 3. Create a sentinel node before backup
+          curl -fsS -b "$WORK/cookies.txt" -H 'Content-Type: application/json' \
+            -d '{"name":"ci-backup-sentinel"}' \
+            http://127.0.0.1:25774/api/admin/client/add >/dev/null
+
+          # 4. Download backup archive
+          curl -fsS -b "$WORK/cookies.txt" \
+            http://127.0.0.1:25774/api/admin/download/backup -o "$WORK/backup.zip"
+          test -s "$WORK/backup.zip"
+
+          # 5. Add a second node AFTER backup so restore must rewind state back to sentinel-only
+          curl -fsS -b "$WORK/cookies.txt" -H 'Content-Type: application/json' \
+            -d '{"name":"post-backup-ephemeral"}' \
+            http://127.0.0.1:25774/api/admin/client/add >/dev/null
+
+          # 6. Upload backup and restart container to trigger startup restore into /app/data/monitor.db
+          curl -fsS -b "$WORK/cookies.txt" -F "backup=@${WORK}/backup.zip" \
+            http://127.0.0.1:25774/api/admin/upload/backup >/dev/null
+          docker restart komari-smoke
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:25774/ping >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+
+          # 7. Verify need_setup is false, login still works, and restored DB has sentinel without ephemeral node
+          pub="$(curl -fsS http://127.0.0.1:25774/api/public)"
+          echo "Public after restore: $pub"
+          ! echo "$pub" | grep -q '"need_setup":true'
+
+          curl -fsS -c "$WORK/cookies2.txt" -H 'Content-Type: application/json' \
+            -d '{"username":"ciadmin","password":"CiStrongPassword!123"}' \
+            http://127.0.0.1:25774/api/login >/dev/null
+          clients="$(curl -fsS -b "$WORK/cookies2.txt" http://127.0.0.1:25774/api/admin/client/list)"
+          echo "$clients" | grep -q 'ci-backup-sentinel'
+          ! echo "$clients" | grep -q 'post-backup-ephemeral'
+
+  # TODO(playwright): Browser E2E suite (SetupWizard, 2FA, 6 themes x 5 layouts x 4 charts,
+  # 3 languages, mobile responsive overflow) is not yet implemented in frontend/.

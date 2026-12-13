@@ -6,9 +6,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
+	"time"
 
 	"github.com/komari-monitor/komari/utils/messageSender/factory"
 )
+
+var telegramHTTPClient = &http.Client{Timeout: 15 * time.Second}
 
 type TelegramSender struct {
 	Addition
@@ -54,9 +58,13 @@ func (t *TelegramSender) SendTextMessage(message, title string) error {
 		data.Set("message_thread_id", t.Addition.MessageThreadID)
 	}
 
-	resp, err := http.PostForm(endpoint, data)
+	resp, err := telegramHTTPClient.PostForm(endpoint, data)
 	if err != nil {
-		return fmt.Errorf("failed to send message: %v", err)
+		errMsg := err.Error()
+		if t.Addition.BotToken != "" {
+			errMsg = strings.ReplaceAll(errMsg, t.Addition.BotToken, "[REDACTED]")
+		}
+		return fmt.Errorf("failed to send message: %s", errMsg)
 	}
 	defer resp.Body.Close()
 

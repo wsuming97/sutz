@@ -1,10 +1,132 @@
 "use client";
 
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import type { LiveDataResponse } from "../types/LiveData";
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import type { LiveDataResponse, Record as NodeRecord } from "../types/LiveData";
 import { useRPC2Call } from "./RPC2Context";
+import { usePublicInfo } from "./PublicInfoContext";
+import { useSpaPathname } from "@/hooks/useSpaPathname";
 
-// 创建Context
+// 外部轻量原子化 Store：支持按 uuid 切片订阅，避免单节点数据变化触发整树重渲染
+type Listener = () => void;
+
+class LiveDataStore {
+  private snapshot: LiveDataResponse | null = null;
+  private onlineSet: Set<string> = new Set();
+  private listeners = new Set<Listener>();
+  private nodeListeners = new Map<string, Set<Listener>>();
+
+  getSnapshot = (): LiveDataResponse | null => this.snapshot;
+  getOnlineSet = (): Set<string> => this.onlineSet;
+
+  getNodeRecord = (uuid: string): NodeRecord | undefined => {
+    return this.snapshot?.data?.data?.[uuid];
+  };
+
+  getNodeOnline = (uuid: string): boolean => {
+    return this.onlineSet.has(uuid);
+  };
+
+  subscribe = (listener: Listener): (() => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  subscribeNode = (uuid: string, listener: Listener): (() => void) => {
+    let set = this.nodeListeners.get(uuid);
+    if (!set) {
+      set = new Set();
+      this.nodeListeners.set(uuid, set);
+    }
+    set.add(listener);
+    return () => {
+      const current = this.nodeListeners.get(uuid);
+      if (current) {
+        current.delete(listener);
+        if (current.size === 0) {
+          this.nodeListeners.delete(uuid);
+        }
+      }
+    };
+  };
+
+  setSnapshot(next: LiveDataResponse) {
+    const prevData = this.snapshot?.data?.data;
+    const prevOnline = this.onlineSet;
+    const nextOnline = new Set<string>(next.data.online);
+
+    this.snapshot = next;
+    this.onlineSet = nextOnline;
+
+    this.listeners.forEach((fn) => fn());
+
+    // 仅通知状态或更新时间发生变化的节点订阅者
+    this.nodeListeners.forEach((listeners, uuid) => {
+      const prevRec = prevData?.[uuid];
+      const nextRec = next.data.data[uuid];
+      const onlineChanged = prevOnline.has(uuid) !== nextOnline.has(uuid);
+      const recordChanged =
+        prevRec?.updated_at !== nextRec?.updated_at ||
+        prevRec?.cpu?.usage !== nextRec?.cpu?.usage ||
+        prevRec?.ram?.used !== nextRec?.ram?.used ||
+        prevRec?.network?.up !== nextRec?.network?.up ||
+        prevRec?.network?.down !== nextRec?.network?.down;
+      if (onlineChanged || recordChanged) {
+        listeners.forEach((fn) => fn());
+      }
+    });
+  }
+}
+
+export const liveDataStore = new LiveDataStore();
+
+/**
+ * 按单个节点 uuid 切片订阅实时数据（仅该节点指标或在线状态变化时触发重渲染）。
+ */
+export function useNodeLiveData(uuid: string): {
+  live: NodeRecord | undefined;
+  online: boolean;
+} {
+  const subscribe = useCallback(
+    (cb: () => void) => liveDataStore.subscribeNode(uuid, cb),
+    [uuid]
+  );
+  const live = useSyncExternalStore(
+    subscribe,
+    () => liveDataStore.getNodeRecord(uuid),
+    () => undefined
+  );
+  const online = useSyncExternalStore(
+    subscribe,
+    () => liveDataStore.getNodeOnline(uuid),
+    () => false
+  );
+  return { live, online };
+}
+
+/**
+ * 订阅在线节点 Set（O(1) 查找）。
+ */
+export function useLiveDataOnlineSet(): Set<string> {
+  return useSyncExternalStore(
+    liveDataStore.subscribe,
+    liveDataStore.getOnlineSet,
+    () => EMPTY_ONLINE_SET
+  );
+}
+
+const EMPTY_ONLINE_SET = new Set<string>();
+
 interface LiveDataContextType {
   live_data: LiveDataResponse | null;
   showCallout: boolean;
@@ -14,17 +136,25 @@ interface LiveDataContextType {
 const LiveDataContext = createContext<LiveDataContextType>({
   live_data: null,
   showCallout: true,
-  onRefresh: () => () => { },
+  onRefresh: () => () => {},
 });
 
-// 创建Provider组件
 export const LiveDataProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [live_data, setLiveData] = useState<LiveDataResponse | null>(null);
-  const [showCallout, setShowCallout] = useState(false);
+  const live_data = useSyncExternalStore(
+    liveDataStore.subscribe,
+    liveDataStore.getSnapshot,
+    () => null
+  );
+  const [showCallout, setShowCallout] = useState(true);
   const refreshCallbacksRef = useRef<Set<(data: LiveDataResponse) => void>>(new Set());
   const { call } = useRPC2Call();
+  const { publicInfo } = usePublicInfo();
+  const pathname = useSpaPathname();
 
-  // 注册刷新回调函数
+  // 在 /admin 管理后台与首次部署 need_setup 期间暂停前台 2s 轮询
+  const isPollingPausedByRoute =
+    pathname.startsWith("/admin") || Boolean(publicInfo?.need_setup);
+
   const onRefresh = useCallback((callback: (data: LiveDataResponse) => void) => {
     refreshCallbacksRef.current.add(callback);
     return () => {
@@ -32,28 +162,31 @@ export const LiveDataProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     };
   }, []);
 
-  // 当数据更新时通知所有回调函数
   const notifyRefreshCallbacks = useCallback((data: LiveDataResponse) => {
-    refreshCallbacksRef.current.forEach(callback => callback(data));
+    refreshCallbacksRef.current.forEach((callback) => callback(data));
   }, []);
 
-  // 采用 RPC2 轮询最新状态，替代 WebSocket
   useEffect(() => {
-    // Skip during SSR/SSG
-    if (typeof window === 'undefined') return;
-    
+    if (typeof window === "undefined" || isPollingPausedByRoute) return;
+
     let timer: number | undefined;
     let stopped = false;
-    let running = false; // 防抖：避免并发请求
+    let running = false;
     const intervalMs = 2000;
 
+    const scheduleNext = () => {
+      if (stopped || document.hidden) return;
+      if (timer) window.clearTimeout(timer);
+      timer = window.setTimeout(fetchLatest, intervalMs);
+    };
+
     const fetchLatest = async () => {
-      if (running) return; // 如果上次请求还在，跳过
+      if (stopped || running || document.hidden) return;
       running = true;
       try {
-        // 策略由 RPC2Client 内部实现
         const result: Record<string, any> = await call("common:getNodesLatestStatus");
-        // 将返回转换为 LiveDataResponse 结构
+        if (stopped) return;
+
         const online = Object.values(result)
           .filter((v: any) => v?.online)
           .map((v: any) => v.client as string);
@@ -81,7 +214,10 @@ export const LiveDataProvider: React.FC<{ children: React.ReactNode }> = ({ chil
               tcp: rec.connections ?? 0,
               udp: rec.connections_udp ?? 0,
             },
-            gpu: rec.gpu !== undefined ? { count: 0, average_usage: rec.gpu, detailed_info: [] } : undefined,
+            gpu:
+              rec.gpu !== undefined
+                ? { count: 0, average_usage: rec.gpu, detailed_info: [] }
+                : undefined,
             uptime: rec.uptime ?? 0,
             process: rec.process ?? 0,
             message: "",
@@ -96,27 +232,41 @@ export const LiveDataProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           },
           status: "ok",
         };
-        setLiveData(live);
+        liveDataStore.setSnapshot(live);
         setShowCallout(true);
         notifyRefreshCallbacks(live);
       } catch (e) {
+        if (stopped) return;
         console.error("RPC2 获取最新状态失败:", e);
         setShowCallout(false);
       } finally {
         running = false;
-        if (!stopped) {
-          timer = window.setTimeout(fetchLatest, intervalMs);
-        }
+        scheduleNext();
       }
     };
 
-    fetchLatest();
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        if (timer) {
+          window.clearTimeout(timer);
+          timer = undefined;
+        }
+      } else {
+        void fetchLatest();
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    if (!document.hidden) {
+      void fetchLatest();
+    }
 
     return () => {
       stopped = true;
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
       if (timer) window.clearTimeout(timer);
     };
-  }, [call, notifyRefreshCallbacks]);
+  }, [call, notifyRefreshCallbacks, isPollingPausedByRoute]);
 
   const contextValue = useMemo(
     () => ({ live_data, showCallout, onRefresh }),

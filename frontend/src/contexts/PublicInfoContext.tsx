@@ -1,7 +1,6 @@
 "use client";
 
-import React from "react";
-//import { useRPC2Call } from "./RPC2Context";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 export interface PublicInfo {
   allow_cors: boolean;
@@ -16,6 +15,7 @@ export interface PublicInfo {
   record_preserve_time: number;
   sitename: string;
   private_site: boolean;
+  need_setup?: boolean;
   theme: string;
   theme_settings: any;
   [property: string]: any;
@@ -42,15 +42,20 @@ const PublicInfoContext = React.createContext<PublicInfoContextType | undefined>
 export const PublicInfoProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
-  const [publicInfo, setPublicInfo] = React.useState<PublicInfo | null>(null);
-  const [isLoading, setIsLoading] = React.useState<boolean>(false);
-  const [error, setError] = React.useState<string | null>(null);
-  //const { call } = useRPC2Call();
-  // 公共信息使用public，避免在私有站点的情况下RPC返回401
-  const refresh = () => {
+  const [publicInfo, setPublicInfo] = useState<PublicInfo | null>(null);
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
+  // 公共信息使用 public，避免在私有站点的情况下 RPC 返回 401
+  const refresh = useCallback(() => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setError(null);
     setIsLoading(true);
-    fetch("/api/public")
+    fetch("/api/public", { signal: controller.signal })
       .then((response) => {
         if (!response.ok) {
           throw new Error("Failed to fetch public info");
@@ -58,6 +63,7 @@ export const PublicInfoProvider: React.FC<{ children: React.ReactNode }> = ({
         return response.json();
       })
       .then((resp: Response) => {
+        if (controller.signal.aborted) return;
         if (resp && resp.data) {
           setPublicInfo(resp.data);
         } else {
@@ -65,19 +71,30 @@ export const PublicInfoProvider: React.FC<{ children: React.ReactNode }> = ({
         }
       })
       .catch((err) => {
+        if (err?.name === "AbortError") return;
         setError(err.message || "An error occurred while fetching public info");
       })
       .finally(() => {
-        setIsLoading(false);
+        if (!controller.signal.aborted) {
+          setIsLoading(false);
+        }
       });
-  };
-
-  React.useEffect(() => {
-    refresh();
   }, []);
 
+  useEffect(() => {
+    refresh();
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, [refresh]);
+
+  const contextValue = useMemo(
+    () => ({ publicInfo, isLoading, error, refresh }),
+    [publicInfo, isLoading, error, refresh]
+  );
+
   return (
-    <PublicInfoContext.Provider value={{ publicInfo, isLoading, error, refresh }}>
+    <PublicInfoContext.Provider value={contextValue}>
       {children}
     </PublicInfoContext.Provider>
   );
