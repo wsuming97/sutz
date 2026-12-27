@@ -17,6 +17,17 @@ COPY frontend/ .
 ENV NODE_OPTIONS="--max-old-space-size=4096"
 RUN npm run build
 
+# ---- Stage 1b: 构建内置可选主题 lumina-plus-clean ----
+FROM node:22-alpine AS lumina-builder
+
+WORKDIR /lumina
+
+COPY lumina/package.json lumina/package-lock.json ./
+RUN npm ci --ignore-scripts
+
+COPY lumina/ .
+RUN npm run build && node scripts/make-preview.mjs
+
 # ---- Stage 2: 构建后端 ----
 FROM golang:1.26-alpine AS backend-builder
 
@@ -76,11 +87,19 @@ RUN set -eux; \
 # 创建非特权运行用户与数据目录
 RUN addgroup -g 1000 -S komari && \
     adduser -u 1000 -S komari -G komari && \
-    mkdir -p /app/data && \
+    mkdir -p /app/data /app/builtin-themes/lumina-plus-clean && \
     chown -R komari:komari /app
 
 # 拷贝编译好的后端二进制
 COPY --from=backend-builder --chown=komari:komari /src/monitor-server /app/monitor-server
+
+# 预置独立可选主题 lumina-plus-clean（启动时同步到 /app/data/theme，不覆盖用户当前启用主题与设置）
+COPY --from=lumina-builder --chown=komari:komari /lumina/komari-theme.json /lumina/preview.png /lumina/LICENSE /app/builtin-themes/lumina-plus-clean/
+COPY --from=lumina-builder --chown=komari:komari /lumina/dist /app/builtin-themes/lumina-plus-clean/dist
+
+# 拷贝启动入口脚本（强制去除 CRLF，确保 Linux 可执行）
+COPY --chown=komari:komari docker-entrypoint.sh /app/docker-entrypoint.sh
+RUN sed -i 's/\r$//' /app/docker-entrypoint.sh && chmod 0755 /app/docker-entrypoint.sh
 
 ENV GIN_MODE=release
 ENV KOMARI_DB_TYPE=sqlite
@@ -94,4 +113,5 @@ USER komari
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD curl -fsS http://127.0.0.1:25774/ping || exit 1
 
+ENTRYPOINT ["/app/docker-entrypoint.sh"]
 CMD ["/app/monitor-server", "server"]

@@ -77,6 +77,37 @@ jobs:
             exit 1
           fi
 
+  lumina-check:
+    name: LuminaPlus-Clean Theme Typecheck, Tests & Package
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: lumina
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: lumina/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Package & verify theme zip
+        run: |
+          npm run package
+          npm run verify:zip
+
   shell-check:
     name: Shell Script Syntax & Lint
     runs-on: ubuntu-latest
@@ -84,15 +115,19 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Bash syntax check
-        run: bash -n install-komari.sh
+      - name: Bash/POSIX syntax check
+        run: |
+          bash -n install-komari.sh
+          sh -n docker-entrypoint.sh
 
       - name: ShellCheck
-        run: shellcheck -S warning install-komari.sh
+        run: |
+          shellcheck -S warning install-komari.sh
+          shellcheck -S warning docker-entrypoint.sh
 
   docker-smoke-test:
     name: Docker Non-Root, Healthcheck & Backup/Restore Smoke
-    needs: [backend-test, frontend-check]
+    needs: [backend-test, frontend-check, lumina-check]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -149,6 +184,12 @@ jobs:
           curl -fsS -c "$WORK/cookies.txt" -H 'Content-Type: application/json' \
             -d '{"username":"ciadmin","password":"CiStrongPassword!123"}' \
             http://127.0.0.1:25774/api/login >/dev/null
+
+          # 2b. Verify built-in lumina-plus-clean theme is auto-synced and preview is served
+          themes_json="$(curl -fsS -b "$WORK/cookies.txt" http://127.0.0.1:25774/api/admin/theme/list)"
+          echo "$themes_json" | grep -q '"short":"lumina-plus-clean"'
+          preview_code="$(curl -fsS -o /dev/null -w '%{http_code}' http://127.0.0.1:25774/themes/lumina-plus-clean/preview.png)"
+          test "$preview_code" = "200"
 
           # 3. Create a sentinel node before backup
           curl -fsS -b "$WORK/cookies.txt" -H 'Content-Type: application/json' \

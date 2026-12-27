@@ -49,11 +49,13 @@ git clone https://github.com/wsuming97/sutz.git && cd sutz && docker compose up 
 
 ### Docker 镜像一键更新（推荐）
 
-仓库已通过 GitHub Actions 自动构建并推送多架构镜像至 `ghcr.io/wsuming97/sutz:latest`。在服务器项目目录执行一条命令即可完成更新，持久化卷 `./data`（含数据库与已安装的自定义主题）会完整保留：
+仓库已通过 GitHub Actions 自动构建并推送多架构镜像至 `ghcr.io/wsuming97/sutz:latest`（**已自动编译并预置 `lumina-plus-clean` 可选主题**）。在服务器项目目录执行一条命令即可完成更新，持久化卷 `./data`（含数据库与主题设置）会完整保留，且启动时自动同步最新内置主题文件（不覆盖当前启用主题）：
 
 ```bash
 cd /path/to/sutz && docker compose pull && docker compose up -d
 ```
+
+更新后登录 `/admin` → **主题管理** 即可直接点击 **「启用」** `lumina-plus-clean` 和 **「打开主题设置」**，无需再手动上传 ZIP。
 
 ### 源码构建更新
 
@@ -83,11 +85,11 @@ cd lumina && npm ci --ignore-scripts && npm run package && npm run verify:zip
 
 ### 安装启用与回退
 
-1. **上传安装**：登录原后台 `/admin` → 主题管理，上传 `Komari-Theme-LuminaPlus-Clean-v1.3.8.zip`（或携带管理员会话 Cookie 调用 `PUT /api/admin/theme/upload`）。
-2. **启用主题**：在主题管理点击启用 `lumina-plus-clean`（或调用 `GET /api/admin/theme/set?theme=lumina-plus-clean`），刷新首页即可。
-3. **随时回退**：在 `/admin` → 主题管理切回 `default`（或调用 `GET /api/admin/theme/set?theme=default`），即可无损恢复默认前端。
-
-> 💡 主题保存在 `./data/theme/lumina-plus-clean` 持久化卷中，后续 `docker compose pull && docker compose up -d` 升级主程序镜像不会丢失。
+- **Docker 部署（推荐，免上传）**：镜像构建时已自动编译 `lumina/` 并通过 `docker-entrypoint.sh` 在启动时同步至 `./data/theme/lumina-plus-clean`（不修改当前启用主题与已有配置）。直接登录 `/admin` → **主题管理**：
+  1. 在 `lumina-plus-clean` 卡片点击 **「启用」**；
+  2. 启用后直接点击 **「打开主题设置」**（或访问 `/?view=theme-manage`）配置三网延迟线路与显示项；
+  3. 需要回退时点击 **「切回默认」** 即可无损恢复 `default` 主题。
+- **手动上传 ZIP（可选）**：如需单独安装自定义版本，同样支持在 `/admin` → **主题管理** 点击 **「上传主题 ZIP」** 上传 `Komari-Theme-LuminaPlus-Clean-v1.3.8.zip`（或携带管理员会话 Cookie 调用 `PUT /api/admin/theme/upload`）。
 
 ### 管理员账号说明
 
@@ -206,7 +208,8 @@ server-monitor/
 │   └── models/            # ORM 模型（含 LocalTime 自定义类型）
 ├── protocol/              # Agent 通信协议 (Protobuf v1/v2)
 ├── utils/                 # GeoIP、通知、Cloudflare Tunnel
-├── Dockerfile             # 三阶段构建（前端+后端+运行时）
+├── Dockerfile             # 多阶段构建（默认前端 + lumina-plus-clean + 后端 + 非特权运行时）
+├── docker-entrypoint.sh   # 容器启动脚本（自动同步内置主题到 /app/data/theme）
 └── docker-compose.yml     # 一键部署
 ```
 

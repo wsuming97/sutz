@@ -40,6 +40,7 @@ export function RegionTabs({
   onReorder: (order: string[]) => void;
 }) {
   const counts = new Map(regions.map(({ code, count }) => [code, count]));
+  const totalCount = regions.reduce((sum, item) => sum + item.count, 0);
   return (
     <section className="home-region-bar" aria-label="地区筛选">
       <SortableFilterRow
@@ -47,6 +48,18 @@ export function RegionTabs({
         onSelect={(code) => onSelectRegion(selectedRegion === code ? HOME_ALL_REGION : code)}
         className="home-region-chips" itemClassName="home-region-chip" label="节点地区"
         canReorder={canReorder} onReorder={onReorder}
+        leadingContent={
+          <button
+            type="button"
+            className="home-region-chip"
+            aria-pressed={selectedRegion === HOME_ALL_REGION}
+            data-active={selectedRegion === HOME_ALL_REGION ? "true" : "false"}
+            onClick={() => onSelectRegion(HOME_ALL_REGION)}
+          >
+            <span className="home-region-chip-code">全部</span>
+            <span className="home-region-chip-count">{totalCount}</span>
+          </button>
+        }
         renderItem={(code) => (
           <>
             <Flag region={code} size={14} />
