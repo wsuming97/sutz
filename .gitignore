@@ -8,6 +8,9 @@ frontend/node_modules/
 frontend/.next/
 frontend/dist/
 frontend/.env.local
+lumina/node_modules/
+lumina/dist/
+lumina/*.zip
 
 # ========== 嵌入产物（Docker 构建时自动生成）==========
 web/public/defaultTheme/dist/*

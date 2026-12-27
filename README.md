@@ -11,7 +11,7 @@
 - 📈 历史负载与延迟图表（平滑曲线）
 - 🔍 TCP / ICMP / HTTP 多协议延迟监测
 - 💰 计费管理（到期时间 / 价格 / 货币 / 计费周期 / 自动续费）
-- 🌍 节点地图视图（GeoIP 定位）
+- ✨ 独立可选主题 `lumina-plus-clean`（基于 LuminaPlus v1.3.8 二次开发：干净静态背景无雨滴动效、桌面四列紧凑卡、今日流量弹窗、真实探针适配与凭据剥离，保留原后台/终端及 `default` 主题回退）
 - 🔔 离线/负载/流量告警通知（Telegram / Bark / 邮件 / Webhook）
 - 🔐 登录认证（含 2FA 双因素认证）
 - 🔑 OAuth 第三方登录（GitHub / OIDC / QQ / Cloudflare）
@@ -25,11 +25,11 @@
 
 | 组件 | 技术 |
 |------|------|
-| **前端框架** | Next.js 16 (App Router, 静态导出) |
-| **语言** | TypeScript + React 19 / Go 1.24+ |
+| **前端框架** | Next.js 16 (App Router, 静态导出) / 可选主题 `lumina/`：Vite 8 + React 19 |
+| **语言** | TypeScript + React 19 / Go 1.26+（CI/Docker 锁定 `1.26.12`） |
 | **UI 组件** | shadcn/ui + Radix UI |
 | **样式** | Tailwind CSS v4 |
-| **图表** | Recharts |
+| **图表** | Recharts（默认主题）/ uPlot（`lumina/` 可选主题） |
 | **国际化** | react-i18next |
 | **后端框架** | Gin + GORM + SQLite |
 | **通信协议** | WebSocket + HTTP REST + JSON-RPC2 |
@@ -44,6 +44,50 @@ git clone https://github.com/wsuming97/sutz.git && cd sutz && docker compose up 
 ```
 
 启动后访问 `http://你的服务器IP:25774`，**首次访问会自动显示初始化设置页面**，在浏览器中设置管理员账号和密码即可。
+
+## 一键更新
+
+### Docker 镜像一键更新（推荐）
+
+仓库已通过 GitHub Actions 自动构建并推送多架构镜像至 `ghcr.io/wsuming97/sutz:latest`。在服务器项目目录执行一条命令即可完成更新，持久化卷 `./data`（含数据库与已安装的自定义主题）会完整保留：
+
+```bash
+cd /path/to/sutz && docker compose pull && docker compose up -d
+```
+
+### 源码构建更新
+
+如果 `docker-compose.yml` 中使用 `build: .` 从源码构建：
+
+```bash
+cd /path/to/sutz && git pull && docker compose up -d --build
+```
+
+> ℹ️ `install-komari.sh` 默认指向原上游 `komari-monitor/komari` 二进制发布源，本仓库推荐通过 Docker 镜像方式部署和更新。
+
+## LuminaPlus-Clean 独立主题（可选）
+
+仓库内 `lumina/` 基于 [shanyang242/Komari-Theme-LuminaPlus](https://github.com/shanyang242/Komari-Theme-LuminaPlus) `v1.3.8` 二次开发，使用独立 `short = lumina-plus-clean`（保留 MIT 许可与原作者署名），**不覆盖**原 `defaultTheme`、`/admin` 与 `/terminal`：
+
+- 干净浅色静态背景（支持暗色模式切换），彻底移除雨滴与环境动效，兼容旧缓存/旧服务端配置不自动下雨
+- 桌面端约 1500px 宽四列紧凑卡片，移动端单列无横向溢出，支持今日流量悬停/触屏弹窗
+- 完整适配真实探针接口（`/api/public`、`/api/nodes`、`/api/rpc2`、`/api/records/*`），缺失插件/Ping 任务优雅降级且不造假，管理员态自动剥离节点 `token`
+
+### 构建与校验主题包
+
+```bash
+cd lumina && npm ci --ignore-scripts && npm run package && npm run verify:zip
+```
+
+产物为 `lumina/Komari-Theme-LuminaPlus-Clean-v1.3.8.zip`（根目录含 `komari-theme.json`、`preview.png`、`LICENSE`、`dist/index.html` 及完整静态资源）。
+
+### 安装启用与回退
+
+1. **上传安装**：登录原后台 `/admin` → 主题管理，上传 `Komari-Theme-LuminaPlus-Clean-v1.3.8.zip`（或携带管理员会话 Cookie 调用 `PUT /api/admin/theme/upload`）。
+2. **启用主题**：在主题管理点击启用 `lumina-plus-clean`（或调用 `GET /api/admin/theme/set?theme=lumina-plus-clean`），刷新首页即可。
+3. **随时回退**：在 `/admin` → 主题管理切回 `default`（或调用 `GET /api/admin/theme/set?theme=default`），即可无损恢复默认前端。
+
+> 💡 主题保存在 `./data/theme/lumina-plus-clean` 持久化卷中，后续 `docker compose pull && docker compose up -d` 升级主程序镜像不会丢失。
 
 ### 管理员账号说明
 
@@ -146,6 +190,14 @@ server-monitor/
 │   ├── komari-theme.json  # 主题配置
 │   └── package.json
 │
+├── lumina/                # 独立可选主题（lumina-plus-clean，Vite 8 + React 19 + uPlot）
+│   ├── src/               # 主题源码与 Vitest 单元测试
+│   ├── scripts/           # 确定性 ZIP 打包、预览图与校验脚本
+│   ├── komari-theme.json  # 独立主题清单（short: lumina-plus-clean）
+│   ├── LICENSE            # MIT 许可与原作者署名
+│   └── package.json
+├── .github/workflows/     # CI 门禁与 GHCR 多架构镜像发布流水线
+├── install-komari.sh      # 上游 Komari 安装脚本（默认源：komari-monitor/komari）
 ├── cmd/                   # 后端启动入口
 ├── web/                   # HTTP 路由、WebSocket、RPC、静态资源
 │   └── rpc/jsonrpc/       # JSON-RPC2 方法（admin/common 命名空间）
@@ -163,7 +215,7 @@ server-monitor/
 ### 前提条件
 
 - **Node.js** 22+
-- **Go** 1.24+（需要 CGO 和 GCC）
+- **Go** 1.26+（CI/Docker 锁定 `1.26.12`，SQLite 单测/构建需要 CGO 和 GCC）
 
 ### 1. 启动后端
 
@@ -188,6 +240,17 @@ npm run dev
 
 前端开发服务器默认运行在 `http://localhost:3000`，API 请求会自动代理到后端。
 
+### 3. 开发与校验 `lumina/` 独立主题
+
+```bash
+cd lumina
+npm ci --ignore-scripts
+npm run typecheck
+npm test
+npm run package
+npm run verify:zip
+```
+
 ## API 端点概览
 
 | 路径 | 方法 | 说明 |
@@ -206,6 +269,20 @@ npm run dev
 | `/api/rpc2` | GET/POST | JSON-RPC2 直连入口 |
 
 ## 更新日志
+
+### 未发布 / 最新变更（2026-12）
+
+**`lumina-plus-clean` 独立主题**
+- 新增 `lumina/`（基于 `Komari-Theme-LuminaPlus` v1.3.8 二次开发，独立 `short = lumina-plus-clean`，保留 MIT 许可与原作者署名）
+- 彻底移除雨滴与全部环境动效，保持干净静态背景并尊重暗色模式；旧缓存/旧 `theme_settings` 含雨滴配置也不再触发渲染
+- 桌面默认紧凑四列卡片、移动端单列，保留四项总览、评级、分组/地区筛选、排序、分段资源条、账单到期、TCP/UDP、流量重置、多线路延迟丢包、今日流量悬停/触屏弹窗与详情页图表
+- 核对并适配后端 `/api/public`、`/api/nodes`、`/api/rpc2`、`/api/records/*` 与主题设置接口；管理员态剥离节点 `token`，缺失插件或 Ping 任务优雅降级且禁止伪造指标
+- 新增可重复确定性 ZIP 构建与校验链路（`npm run package` / `npm run verify:zip`），并在本地隔离实例完成上传、启用、`/admin` 与 `/terminal` 隔离验证及 `default` 回退验证
+
+**工程安全与镜像加固（PR #1 `fix/audit-hardening`）**
+- 升级 Go 至 `1.26`（CI 锁定 `1.26.12`）并修复 `govulncheck` 依赖告警
+- 移除 `unsafe eval`、旧 `NodeMapView` 与旧 PWA 提示，加固 2FA / RPC2 / Backup 恢复流程与前端核心单测
+- 切换为非特权最小 Alpine Docker 运行时镜像，补齐 `.dockerignore`、CI 门禁与 GHCR 多架构发布流水线
 
 ### v1.0.0（2026-07-22）
 
@@ -231,3 +308,4 @@ npm run dev
 
 - 后端基于 [komari-monitor/komari](https://github.com/komari-monitor/komari)，MIT 许可证
 - 前端主题基于 [tonyliuzj/komari-next](https://github.com/tonyliuzj/komari-next)，MIT 许可证
+- 可选独立主题 `lumina/` 基于 [shanyang242/Komari-Theme-LuminaPlus](https://github.com/shanyang242/Komari-Theme-LuminaPlus)，MIT 许可证
